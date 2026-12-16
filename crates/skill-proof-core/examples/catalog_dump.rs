@@ -59,7 +59,16 @@ fn main() {
         _ => None,
     };
 
+    let t0 = std::time::Instant::now();
     let catalog = scan_catalog_with(&roots, max_skill_bytes, disabled.as_ref());
+    if std::env::var_os("SKILL_PROOF_TIMING").is_some() {
+        eprintln!(
+            "scan_ms={:.1} skills={} diagnostics={}",
+            t0.elapsed().as_secs_f64() * 1000.0,
+            catalog.skills.len(),
+            catalog.diagnostics.len()
+        );
+    }
 
     let skills: Vec<Value> = catalog
         .skills
