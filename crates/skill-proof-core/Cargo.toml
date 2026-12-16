@@ -1,0 +1,15 @@
+[package]
+name = "skill-proof-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust engine for Skill Proof: skill catalog, lexical routing, proof contracts, security scan"
+
+[lib]
+name = "skill_proof_core"
+path = "src/lib.rs"
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

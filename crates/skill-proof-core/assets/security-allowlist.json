@@ -1,0 +1,17 @@
+[
+  {
+    "path": "hermes-agent/SKILL.md",
+    "rule_id": "remote-pipe-shell",
+    "reason": "official Hermes installer documented in skill (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash)"
+  },
+  {
+    "path": "notion/SKILL.md",
+    "rule_id": "remote-pipe-shell",
+    "reason": "official ntn installer documented in skill (curl -fsSL https://ntn.dev | bash)"
+  },
+  {
+    "path": "social-media/xurl/SKILL.md",
+    "rule_id": "remote-pipe-shell",
+    "reason": "official xurl installer documented in skill (curl -fsSL https://raw.githubusercontent.com/xdevplatform/xurl/main/install.sh | bash)"
+  }
+]

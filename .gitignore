@@ -10,4 +10,5 @@ venv/
 build/
 dist/
 .scratch/
+/target/
 
