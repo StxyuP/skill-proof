@@ -1,82 +1,77 @@
-# Skill Proof → Rust port
+# Skill Proof v3 — Rust, lean
 
-**Started:** 2026-12-16 · branch `rust-rewrite` · Hermes plugin `skill-proof` disabled while porting
-(`hermes plugins disable skill-proof`).
+**Started:** 2026-12-16 · branch `rust-rewrite` · Hermes plugin `skill-proof` disabled while porting.
+
+## Scope decision (2026-12-16, พี่โชค): port only what is used daily, cut the rest
+
+Evidence used: `config.yaml` `embedding_provider: "off"`; `embeddings.db` dormant since 21 Nov;
+no MCP/bridge registration in any client config; no evolve/crystallize artifacts in
+`~/.skill-proof`; audit log (1,280 rows) shows only the Hermes plugin loop running daily.
+
+### KEEP (ported)
+
+| Area | Python source | Rust |
+|---|---|---|
+| catalog + frontmatter parse + roots | `_catalog.py` | `catalog.rs` |
+| lexical ranking (BM25, synonyms, n-grams) | `_ranking.py` | `ranking.rs` |
+| negation veto | `_dialogue.py` (negation subset) | `dialogue.rs` |
+| proof contract parse | `_proof.py` (parse half) | `contract.rs` ✅ |
+| proof evaluator | `_proof.py` (evaluator) | `proof.rs` |
+| compliance / turn policy | `_compliance.py` | `compliance.rs` |
+| security scanner | `_security.py` | `security.rs` ✅ |
+| routing engine, receipts, audit chain | `core.py` | `engine.rs` |
+| health checks | `doctor.py` | `doctor.rs` |
+| CLI: `select`, `search`, `read`, `scan`, `roots`, `doctor`, `audit stats`, `status`, `overlap` | `cli.py` (trimmed) | `skill-proof-cli` |
+| Hermes plugin hooks | `__init__.py` | thin Python shim over the Rust engine |
+
+### CUT (delete, do not port)
+
+| Cut | LOC | Why |
+|---|---:|---|
+| `models.py` + `_vector.py` + CLI `models/setup/prefetch/remove` | ~1,000 | embedding provider off, cache dormant |
+| `evolve.py`, `eval_suite.py`, `crystallize.py`, `trace_skills.py` + CLI `evolve/crystallize/mine/eval` | ~1,740 | no artifacts, never scheduled |
+| `bridge.py`, `handoff.py`, `mcp_install.py`, `mcp_server.py` + CLI `bridge/handoff/compile/install/clients/uninstall` | ~1,930 | no MCP/bridge registration on this host |
+| `vault.py` reconcile/lock/patch + `prune.py` + CLI `vault *`, `audit prune` | ~1,260 | vault is junction-based and stable; keep only `is_skill_immutable` + `vault status` |
+| `_dialogue.py` session memory / dialogue-reference extras | ~400 | keep negation veto only |
+
+Result target: ~14k LOC Python → roughly 5–6k LOC Rust, single binary, no Python runtime for CLI.
 
 ## Rules of the port
 
-1. `main` (the Python package) is the **oracle**. It is not edited during the port.
-2. One module at a time: Rust implementation → Rust tests (ported from `tests/`) → differential
-   parity run against the Python oracle (`scripts/parity/<module>_parity.py`) → only then delete
-   the Python module in the same commit.
-3. Outputs compared to the oracle must match **exactly** (JSON values, ordering, normalisation).
-4. `cargo test` and the Python suite (`python -m pytest -q`, 289 passed / 2 skipped on `main`)
-   both stay green until the Python side is gone.
-5. No Python left at the end except a thin Hermes plugin adapter (hooks are Python callables —
-   `plugin.yaml` `provides_hooks` → Hermes imports the directory as a Python package). The adapter
-   will call the Rust core (PyO3 `abi3` module or a long-lived stdio child — decided in phase P2).
+1. `main` (Python) is the oracle until a module passes parity; then its Python file is deleted.
+2. Rust tests mirror the Python tests; differential harnesses live in `scripts/parity/`.
+3. Outputs compared to the oracle must match exactly (values, ordering, normalisation).
+4. After the port: delete the Python package and the old tests; the repo is Rust + thin plugin shim.
 
 ## Layout
 
 ```
 Cargo.toml                     workspace
-crates/skill-proof-core/       library: catalog, ranking, contracts, security, engine
-crates/skill-proof-cli/        (later) `skill-proof` CLI + `skill-proof-mcp` stdio server
+crates/skill-proof-core/       library (modules above)
+crates/skill-proof-cli/        `skill-proof` binary (CLI + hook daemon for the Hermes shim)
 scripts/parity/                differential harnesses (Python oracle vs Rust)
 ```
 
-## Module checklist
+## Status
 
-| Python (main) | LOC | Rust target | Status |
-|---|---:|---|---|
-| `_security.py` | 178 | `security.rs` | ✅ ported · 14 tests · parity OK (200 files, 78 findings) |
-| `_proof.py` (parse half: contract parsing) | ~230 | `contract.rs` | ✅ ported · 13 tests · parity OK (27 cases, 10 from real vault) |
-| `_proof.py` (evaluator) | ~446 | `proof.rs` | pending |
-| `models.py` | 516 | `models.rs` | pending |
-| `_catalog.py` | 1340 | `catalog.rs` | pending |
-| `_ranking.py` | 1083 | `ranking.rs` | pending |
-| `_dialogue.py` | 632 | `dialogue.rs` | pending |
-| `_vector.py` | 484 | `vector.rs` | pending |
-| `_compliance.py` | 206 | `compliance.rs` | pending |
-| `core.py` | 2070 | `engine.rs` | pending |
-| `doctor.py` | 330 | `doctor.rs` | pending |
-| `vault.py` | 870 | `vault.rs` | pending |
-| `prune.py` | 394 | `prune.rs` | pending |
-| `crystallize.py` | 273 | `crystallize.rs` | pending |
-| `evolve.py` | 956 | `evolve.rs` | pending |
-| `eval_suite.py` | 248 | `eval.rs` | pending |
-| `handoff.py` | 171 | `handoff.rs` | pending |
-| `trace_skills.py` | 260 | `trace.rs` | pending |
-| `mcp_install.py` | 427 | `mcp_install.rs` | pending |
-| `mcp_server.py` | 688 | `mcp_server.rs` | pending |
-| `cli.py` | 1574 | `cli.rs` | pending |
-| `bridge.py` | 647 | `bridge.rs` | pending |
-| `reading.py` | 63 | `reading.rs` | pending |
-| `__init__.py` (plugin adapter) | 1417 | Python shim over Rust (P2) | pending |
-
-## Verification commands
-
-```bash
-cargo test -p skill-proof-core
-cargo build -p skill-proof-core --example security_dump --example contract_dump
-python scripts/parity/security_parity.py "C:/Users/gugmn/AppData/Local/hermes/skills" "C:/Users/gugmn/.agents/skills"
-python scripts/parity/contract_parity.py "C:/Users/gugmn/AppData/Local/hermes/skills" "C:/Users/gugmn/.agents/skills"
-```
+| Module | Status |
+|---|---|
+| `security.rs` | ✅ 14 tests · parity 200 files / 78 findings |
+| `contract.rs` | ✅ 13 tests · parity 27 cases |
+| `models.rs` | ✅ shared types |
+| `catalog.rs` | in progress |
+| `ranking.rs`, `dialogue.rs` | pending |
+| `proof.rs`, `compliance.rs` | pending |
+| `engine.rs`, `doctor.rs` | pending |
+| CLI + plugin shim | pending |
 
 ## Lessons so far
 
-- **fancy-regex ≈ CPython, not faster.** A first port of `_security.py` with `fancy-regex`
-  (to keep `(?!…)` lookaheads verbatim) was parity-exact but scanned 200 SKILL.md files in
-  ~1.7 s release / ~33 s debug — same as Python's 0.93 s scan-only. Rewrote with the linear
-  `regex` crate: lookaheads became prefix regex + explicit post-check; scan-only dropped to
-  **41–59 ms** (≈16–22× faster than CPython's 927 ms). Keep the `regex` crate as the default
-  choice; only reach for backtracking engines when nothing else expresses the pattern.
-- **`fancy-regex` `RegexBuilder::case_insensitive(true)`** in 0.14 misses matches that inline
-  `(?i)` catches (`\bnpx\s+-y\b` vs `"NPX -Y foo"`). Inline flag only.
-- **Python `\s+` + lookahead backtracking is observable**: `pip install  -r x` (two spaces)
-  matches in Python because `\s+` can back off to one whitespace char. The Rust post-check
-  reproduces this (see `pip_install_lookahead_matches_python_backtracking`).
-- **`str.splitlines()` ≠ `str.lines()`**: Python splits on `\r`, `\v`, `\f`, `\x1c-\x1e`, `\x85`,
-  `\u2028`, `\u2029` too. `security::py_splitlines` mirrors it.
-- `std::env::temp_dir()` in tests is poisoned by the git-bash env (`TMP=/tmp`); use
-  `env!("CARGO_TARGET_TMPDIR")` for test scratch files.
+- **fancy-regex ≈ CPython, not faster.** Lookahead port was parity-exact but 1.7 s vs CPython 0.93 s
+  scan-only. Linear `regex` crate + explicit post-checks: 41–59 ms (≈16–22×). Default to `regex`.
+- `fancy-regex` `RegexBuilder::case_insensitive(true)` (0.14) misses matches inline `(?i)` catches.
+- Python `\s+` + lookahead backtracking is observable (`pip install  -r x` matches). Mirror it.
+- `str.splitlines()` ≠ `str.lines()` → `pycompat::py_splitlines`.
+- `std::env::temp_dir()` is poisoned by git-bash `TMP=/tmp`; tests use `CARGO_TARGET_TMPDIR`.
+- Hermes plugin hooks are Python callables (`plugin.yaml` `provides_hooks`) — the shim must stay
+  Python; it will talk to the Rust engine over a long-lived stdio child (spawn once, ~1–3 ms/call).
