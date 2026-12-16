@@ -30,7 +30,8 @@ scripts/parity/                differential harnesses (Python oracle vs Rust)
 | Python (main) | LOC | Rust target | Status |
 |---|---:|---|---|
 | `_security.py` | 178 | `security.rs` | ✅ ported · 14 tests · parity OK (200 files, 78 findings) |
-| `_proof.py` | 676 | `contract.rs`, `proof.rs` | pending |
+| `_proof.py` (parse half: contract parsing) | ~230 | `contract.rs` | ✅ ported · 13 tests · parity OK (27 cases, 10 from real vault) |
+| `_proof.py` (evaluator) | ~446 | `proof.rs` | pending |
 | `models.py` | 516 | `models.rs` | pending |
 | `_catalog.py` | 1340 | `catalog.rs` | pending |
 | `_ranking.py` | 1083 | `ranking.rs` | pending |
@@ -57,7 +58,9 @@ scripts/parity/                differential harnesses (Python oracle vs Rust)
 
 ```bash
 cargo test -p skill-proof-core
+cargo build -p skill-proof-core --example security_dump --example contract_dump
 python scripts/parity/security_parity.py "C:/Users/gugmn/AppData/Local/hermes/skills" "C:/Users/gugmn/.agents/skills"
+python scripts/parity/contract_parity.py "C:/Users/gugmn/AppData/Local/hermes/skills" "C:/Users/gugmn/.agents/skills"
 ```
 
 ## Lessons so far

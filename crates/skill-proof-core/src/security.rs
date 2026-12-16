@@ -18,6 +18,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::pycompat::{collapse_ws, py_splitlines, str_or_empty, truncate_chars};
+
 /// Shipped default allowlist (same JSON the Python package ships).
 const SHIPPED_ALLOWLIST: &str = include_str!("../assets/security-allowlist.json");
 
@@ -52,9 +54,9 @@ impl Allowlist {
             let Some(obj) = item.as_object() else {
                 continue;
             };
-            let path = py_str_or_empty(obj.get("path")).replace('\\', "/");
-            let rule_id = py_str_or_empty(obj.get("rule_id"));
-            let reason = py_str_or_empty(obj.get("reason"));
+            let path = str_or_empty(obj.get("path")).replace('\\', "/");
+            let rule_id = str_or_empty(obj.get("rule_id"));
+            let reason = str_or_empty(obj.get("reason"));
             if !path.is_empty() && !rule_id.is_empty() && !reason.is_empty() {
                 cleaned.push(AllowlistEntry {
                     path,
@@ -76,50 +78,9 @@ impl Allowlist {
     }
 }
 
-/// Split text into lines exactly like Python's `str.splitlines()`.
-pub fn py_splitlines(text: &str) -> Vec<&str> {
-    fn is_break(c: char) -> bool {
-        matches!(
-            c,
-            '\n' | '\r'
-                | '\u{0b}'
-                | '\u{0c}'
-                | '\u{1c}'
-                | '\u{1d}'
-                | '\u{1e}'
-                | '\u{85}'
-                | '\u{2028}'
-                | '\u{2029}'
-        )
-    }
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if is_break(c) {
-            out.push(&text[start..i]);
-            let mut next_start = i + c.len_utf8();
-            if c == '\r' {
-                if let Some(&(j, '\n')) = chars.peek() {
-                    if j == next_start {
-                        chars.next();
-                        next_start = j + 1;
-                    }
-                }
-            }
-            start = next_start;
-        }
-    }
-    if start < text.len() {
-        out.push(&text[start..]);
-    }
-    out
-}
-
 /// Python `" ".join(line.split())[:120]` for one line.
 fn normalize_snippet(line: &str) -> String {
-    let joined = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    joined.chars().take(120).collect()
+    truncate_chars(&collapse_ws(line), 120)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -295,29 +256,6 @@ pub fn apply_allowlist(
     (active, suppressed)
 }
 
-/// `str(value or "")` for the scalar shapes an allowlist file can hold.
-fn py_str_or_empty(value: Option<&serde_json::Value>) -> String {
-    match value {
-        None | Some(serde_json::Value::Null) => String::new(),
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(serde_json::Value::Bool(b)) => {
-            if *b {
-                "True".to_string()
-            } else {
-                String::new()
-            }
-        }
-        Some(serde_json::Value::Number(n)) => {
-            if n.as_f64() == Some(0.0) {
-                String::new()
-            } else {
-                n.to_string()
-            }
-        }
-        Some(_) => String::new(),
-    }
-}
-
 fn load_allowlist_text(text: &str) -> Vec<serde_json::Value> {
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(serde_json::Value::Array(items)) => items,
@@ -376,8 +314,8 @@ pub fn load_allowlist(config_path: Option<&Path>) -> Allowlist {
         let Some(obj) = item.as_object() else {
             continue;
         };
-        let path = py_str_or_empty(obj.get("path")).replace('\\', "/");
-        let rule_id = py_str_or_empty(obj.get("rule_id"));
+        let path = str_or_empty(obj.get("path")).replace('\\', "/");
+        let rule_id = str_or_empty(obj.get("rule_id"));
         if path.is_empty() || rule_id.is_empty() {
             continue;
         }
@@ -397,17 +335,6 @@ pub fn load_allowlist(config_path: Option<&Path>) -> Allowlist {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splitlines_matches_python() {
-        assert_eq!(py_splitlines(""), Vec::<&str>::new());
-        assert_eq!(py_splitlines("\n"), vec![""]);
-        assert_eq!(py_splitlines("a\n"), vec!["a"]);
-        assert_eq!(py_splitlines("a\r\nb"), vec!["a", "b"]);
-        assert_eq!(py_splitlines("a\rb"), vec!["a", "b"]);
-        assert_eq!(py_splitlines("a\n\nb"), vec!["a", "", "b"]);
-        assert_eq!(py_splitlines("a\u{2028}b"), vec!["a", "b"]);
-    }
 
     #[test]
     fn snippet_collapses_whitespace_and_caps_at_120_chars() {
