@@ -21,7 +21,8 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use skill_proof_core::catalog::{scan_catalog_with, DEFAULT_MAX_SKILL_BYTES};
 use skill_proof_core::ranking::{
-    select_skill, RankRow, RankedCandidate, SelectOptions, Selection,
+    build_rank_context, select_skill_with_context, RankRow, RankedCandidate, SelectOptions,
+    Selection,
 };
 
 fn candidate_json(candidate: &RankedCandidate) -> Value {
@@ -203,14 +204,24 @@ fn main() {
         .get("queries")
         .and_then(|v| v.as_array())
         .expect("request.queries array");
+    let ctx = build_rank_context(&catalog);
+    let t0 = std::time::Instant::now();
     let results: Vec<Value> = queries
         .iter()
         .map(|entry| {
             let (query, options) = parse_options(entry);
-            let selection = select_skill(&catalog, &query, &options);
+            let selection = select_skill_with_context(&catalog, &ctx, &query, &options);
             selection_json(&selection)
         })
         .collect();
+    if std::env::var_os("SKILL_PROOF_TIMING").is_some() {
+        eprintln!(
+            "select_ms={:.1} queries={} skills={}",
+            t0.elapsed().as_secs_f64() * 1000.0,
+            queries.len(),
+            catalog.skills.len()
+        );
+    }
     println!(
         "{}",
         serde_json::to_string(&results).expect("serialize results")

@@ -1196,11 +1196,58 @@ fn sort_ranked(ranked: &mut [RankedCandidate]) {
     });
 }
 
+/// Precomputed catalog tables for repeated ranking calls.
+///
+/// Python builds `CatalogIndex` once on `Catalog.__post_init__` and caches
+/// document frequencies; Rust's `Catalog` is a plain data struct, so callers
+/// that run more than one query (CLI, engine, benchmarks) build this once and
+/// call [`select_skill_with_context`] / [`rank_with_context`].
+#[derive(Debug, Clone)]
+pub struct RankContext {
+    pub index: CatalogIndex,
+    pub duplicate_names: HashSet<String>,
+    pub document_frequency: HashMap<String, usize>,
+    pub total_documents: usize,
+    /// Tokenised fields per skill, index-aligned with `catalog.skills`
+    /// (Python's `_skill_tokens_cache` lru_cache).
+    pub skill_tokens: Vec<SkillTokens>,
+}
+
+pub fn build_rank_context(catalog: &Catalog) -> RankContext {
+    let (document_frequency, total_documents) = catalog_document_frequency(&catalog.skills);
+    let skill_tokens = catalog
+        .skills
+        .iter()
+        .map(|s| skill_tokens_cache(&s.name, &s.tags, &s.description, &s.aliases))
+        .collect();
+    RankContext {
+        index: build_catalog_index(&catalog.skills),
+        duplicate_names: catalog_duplicate_names(&catalog.skills),
+        document_frequency,
+        total_documents,
+        skill_tokens,
+    }
+}
+
 /// Full lexical ranking (`_rank`). `synonyms = None` means "no synonym map",
 /// exactly like Python `_rank(..., synonyms=None)` (which coerces to `{}`);
 /// `select_skill` is what substitutes [`default_synonyms`].
 pub fn rank(
     catalog: &Catalog,
+    query: &str,
+    synonyms: Option<&HashMap<String, Vec<String>>>,
+    exclude: &[String],
+    preferred: Option<&str>,
+    preferred_bonus: f64,
+) -> Vec<RankedCandidate> {
+    let ctx = build_rank_context(catalog);
+    rank_with_context(catalog, &ctx, query, synonyms, exclude, preferred, preferred_bonus)
+}
+
+/// [`rank`] with precomputed catalog tables.
+pub fn rank_with_context(
+    catalog: &Catalog,
+    ctx: &RankContext,
     query: &str,
     synonyms: Option<&HashMap<String, Vec<String>>>,
     exclude: &[String],
@@ -1223,8 +1270,8 @@ pub fn rank(
     add_morph_bases(&mut query_tokens);
     let query_ngrams = char_ngrams(query);
     let normalized_query = normalize_identifier(query);
-    let duplicate_names = catalog_duplicate_names(&catalog.skills);
-    let (document_frequency, total_documents) = catalog_document_frequency(&catalog.skills);
+    let duplicate_names = &ctx.duplicate_names;
+    let (document_frequency, total_documents) = (&ctx.document_frequency, ctx.total_documents);
     let mut token_weights: HashMap<String, f64> = HashMap::new();
     for token in &query_tokens {
         let df = document_frequency.get(token).copied().unwrap_or(0) as f64;
@@ -1237,9 +1284,9 @@ pub fn rank(
         token_weights.values().sum()
     };
 
-    let index = build_catalog_index(&catalog.skills);
+    let index = &ctx.index;
     let candidates = candidate_indices(
-        &index,
+        index,
         &query_tokens,
         &query_ngrams,
         &normalized_query,
@@ -1273,8 +1320,7 @@ pub fn rank(
         {
             continue;
         }
-        let parsed =
-            skill_tokens_cache(&skill.name, &skill.tags, &skill.description, &skill.aliases);
+        let parsed = &ctx.skill_tokens[position];
         let (alias_terms, alias_tokens): (Vec<String>, HashSet<String>) = if synonyms.is_empty() {
             (skill.aliases.clone(), parsed.aliases.clone())
         } else {
@@ -1474,6 +1520,25 @@ fn blocked_selection(
 /// Lexical-only: the Python `vector_index` parameter and RRF hybrid path are
 /// dropped (see module docs).
 pub fn select_skill(catalog: &Catalog, query: &str, options: &SelectOptions) -> Selection {
+    select_skill_inner(catalog, None, query, options)
+}
+
+/// [`select_skill`] with precomputed catalog tables (build once with [`build_rank_context`]).
+pub fn select_skill_with_context(
+    catalog: &Catalog,
+    ctx: &RankContext,
+    query: &str,
+    options: &SelectOptions,
+) -> Selection {
+    select_skill_inner(catalog, Some(ctx), query, options)
+}
+
+fn select_skill_inner(
+    catalog: &Catalog,
+    ctx: Option<&RankContext>,
+    query: &str,
+    options: &SelectOptions,
+) -> Selection {
     assert!(
         (0.0..=1.0).contains(&options.min_score),
         "min_score must be between 0 and 1"
@@ -1574,11 +1639,20 @@ pub fn select_skill(catalog: &Catalog, query: &str, options: &SelectOptions) -> 
             suggested_agent: suggest_fleet_agent(query, Some(&hub_skill), manifest, None),
         };
     }
+    let owned_ctx: RankContext;
+    let ctx: &RankContext = match ctx {
+        Some(c) => c,
+        None => {
+            owned_ctx = build_rank_context(catalog);
+            &owned_ctx
+        }
+    };
     if !unique_explicit.is_empty() && requested.is_empty() {
         // Every explicit name was vetoed: lexical ranking (which also skips
         // vetoed skills) decides; an explicit-only veto must not select.
-        let ranked_vetoed = rank(
+        let ranked_vetoed = rank_with_context(
             catalog,
+            ctx,
             scoring_query,
             Some(effective_synonyms),
             &options.exclude,
@@ -1603,8 +1677,9 @@ pub fn select_skill(catalog: &Catalog, query: &str, options: &SelectOptions) -> 
         };
     }
 
-    let mut ranked = rank(
+    let mut ranked = rank_with_context(
         catalog,
+        ctx,
         scoring_query,
         Some(effective_synonyms),
         &options.exclude,

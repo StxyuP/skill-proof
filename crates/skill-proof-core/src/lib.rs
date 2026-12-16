@@ -14,4 +14,5 @@ pub mod models;
 pub mod proof;
 pub mod pycompat;
 pub mod ranking;
+pub mod reading;
 pub mod security;
