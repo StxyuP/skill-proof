@@ -105,12 +105,16 @@ pub fn read_skill(
     }
 
     let skill = matches[0];
-    let content = std::fs::read_to_string(&skill.source_path).map_err(|exc| exc.to_string())?;
+    // Python's Path.read_text uses universal-newline translation (CRLF/CR -> LF).
+    let content = std::fs::read_to_string(&skill.source_path)
+        .map_err(|exc| exc.to_string())?
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     let mut result = Map::new();
     result.insert("name".to_string(), json!(skill.name));
     result.insert(
         "source_path".to_string(),
-        json!(skill.source_path.to_string_lossy()),
+        json!(skill.source_path.to_string_lossy().trim_start_matches(r"\\?\")),
     );
     if level == "outline" {
         result.insert(

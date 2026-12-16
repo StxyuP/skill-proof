@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/skill-proof-core"]
+members = ["crates/skill-proof-core", "crates/skill-proof-cli"]
 
 [workspace.package]
 version = "3.0.0"

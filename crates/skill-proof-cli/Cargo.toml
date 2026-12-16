@@ -1,0 +1,14 @@
+[package]
+name = "skill-proof-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lean Rust CLI for Skill Proof"
+
+[[bin]]
+name = "skill-proof"
+path = "src/main.rs"
+
+[dependencies]
+skill-proof-core = { path = "../skill-proof-core" }
+serde_json = "1"
