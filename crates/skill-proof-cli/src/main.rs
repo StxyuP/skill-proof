@@ -18,6 +18,8 @@ use skill_proof_core::engine::{EngineOptions, SkillProofEngine};
 use skill_proof_core::ranking::{overlap_report, RankedCandidate, Selection};
 use skill_proof_core::reading::read_skill;
 
+mod hookd;
+
 const VERSION: &str = "2.1.2";
 
 fn root_map(roots: &BTreeMap<String, PathBuf>) -> Value {
@@ -101,7 +103,12 @@ fn scan_payload(roots: &BTreeMap<String, PathBuf>) -> Value {
     })
 }
 
-fn select_payload(roots: &BTreeMap<String, PathBuf>, query: &str, options: EngineOptions, limit: usize) -> Value {
+fn select_payload(
+    roots: &BTreeMap<String, PathBuf>,
+    query: &str,
+    options: EngineOptions,
+    limit: usize,
+) -> Value {
     let mut engine = SkillProofEngine::new(roots.clone(), options);
     let selection = engine
         .begin_turn("cli", "cli", "cli", query, None, false, None)
@@ -231,7 +238,11 @@ fn audit_stats_payload() -> Value {
         ledger
             .get(name)
             .copied()
-            .or_else(|| folded.get(&name.to_lowercase()).and_then(|k| ledger.get(k).copied()))
+            .or_else(|| {
+                folded
+                    .get(&name.to_lowercase())
+                    .and_then(|k| ledger.get(k).copied())
+            })
             .unwrap_or(0)
     };
     let router_silent: Vec<String> = vault_skills
@@ -296,7 +307,10 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn print_json(value: &Value, pretty: bool) {
     if pretty {
-        println!("{}", serde_json::to_string_pretty(value).expect("serialize"));
+        println!(
+            "{}",
+            serde_json::to_string_pretty(value).expect("serialize")
+        );
     } else {
         println!("{}", value);
     }
@@ -311,6 +325,10 @@ fn main() {
         return;
     }
     let command = args[0].as_str();
+    if command == "hookd" {
+        hookd::run();
+        return;
+    }
     let json = has_flag(&args, "--json");
     let roots = collect_roots(
         &args
@@ -340,7 +358,10 @@ fn main() {
                 println!(
                     "{} skills, {} diagnostics, hash {}",
                     payload["skill_count"],
-                    payload["diagnostics"].as_array().map(|a| a.len()).unwrap_or(0),
+                    payload["diagnostics"]
+                        .as_array()
+                        .map(|a| a.len())
+                        .unwrap_or(0),
                     payload["catalog_hash"]
                 );
             }
@@ -349,7 +370,13 @@ fn main() {
             let name = args
                 .iter()
                 .enumerate()
-                .find(|(i, a)| *i > 0 && !a.starts_with('-') && args.get(i.wrapping_sub(1)).map(|p| p.as_str()) != Some("--root") && args.get(i.wrapping_sub(1)).map(|p| p.as_str()) != Some("--level"))                .map(|(_, a)| a.clone())
+                .find(|(i, a)| {
+                    *i > 0
+                        && !a.starts_with('-')
+                        && args.get(i.wrapping_sub(1)).map(|p| p.as_str()) != Some("--root")
+                        && args.get(i.wrapping_sub(1)).map(|p| p.as_str()) != Some("--level")
+                })
+                .map(|(_, a)| a.clone())
                 .unwrap_or_default();
             let level = flag_value(&args, "--level").unwrap_or_else(|| "full".to_string());
             match read_skill(&name, &roots, &level) {
@@ -374,7 +401,11 @@ fn main() {
             let query = args
                 .iter()
                 .enumerate()
-                .find(|(i, a)| *i > 0 && !a.starts_with('-') && args.get(i.wrapping_sub(1)).map(|p| p.as_str()) != Some("--root"))
+                .find(|(i, a)| {
+                    *i > 0
+                        && !a.starts_with('-')
+                        && args.get(i.wrapping_sub(1)).map(|p| p.as_str()) != Some("--root")
+                })
                 .map(|(_, a)| a.clone())
                 .unwrap_or_default();
             let min_score = flag_value(&args, "--min-score")
@@ -421,7 +452,10 @@ fn main() {
                 .unwrap_or(20);
             let catalog = scan_catalog(&roots);
             let report = overlap_report(&catalog, min_sim, limit);
-            print_json(&serde_json::to_value(report).expect("serialize overlap"), json);
+            print_json(
+                &serde_json::to_value(report).expect("serialize overlap"),
+                json,
+            );
         }
         "audit" if args.get(1).map(|s| s.as_str()) == Some("stats") => {
             let payload = audit_stats_payload();

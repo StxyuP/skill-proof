@@ -54,16 +54,31 @@ scripts/parity/                differential harnesses (Python oracle vs Rust)
 
 ## Status
 
+Verified 2026-12-17: `cargo test --workspace` → 164 passed, 0 failed; all 7 parity harnesses green.
+
 | Module | Status |
 |---|---|
-| `security.rs` | ✅ 14 tests · parity 200 files / 78 findings |
-| `contract.rs` | ✅ 13 tests · parity 27 cases |
+| `security.rs` | ✅ 10 tests · parity 78 findings across 2 roots |
+| `contract.rs` | ✅ 13 tests · parity 17 cases |
 | `models.rs` | ✅ shared types |
-| `catalog.rs` | in progress |
-| `ranking.rs`, `dialogue.rs` | pending |
-| `proof.rs`, `compliance.rs` | pending |
-| `engine.rs`, `doctor.rs` | pending |
-| CLI + plugin shim | pending |
+| `pycompat.rs` | ✅ Python-compat helpers |
+| `catalog.rs` | ✅ 38 tests · parity 58 skills / 10 diagnostics |
+| `ranking.rs` | ✅ 30 tests · parity 156 queries |
+| `dialogue.rs` | ✅ 16 tests (negation veto) |
+| `proof.rs` | ✅ 30 tests · parity 28 scenarios |
+| `compliance.rs` | ✅ 12 tests |
+| `engine.rs` | ✅ parity 8 engine steps |
+| `doctor.rs` | ✅ 10 tests · parity 8 checks |
+| `reading.rs` | ✅ covered by catalog tests |
+| CLI `skill-proof` | ✅ builds; `doctor` runs against the real roots |
+| `hookd.rs` + `python_shim/` | ⚠️ written, uncommitted, Hermes plugin still disabled |
+
+Open before the port lands:
+
+- commit `hookd.rs`, `python_shim/skill_proof/__init__.py`, the rustfmt pass, and the `walkdir` removal (working tree is dirty)
+- prove shim → `skill-proof hookd` end-to-end, then re-enable the Hermes plugin
+- delete the Python oracle (`skill_proof/`, ~14.2k LOC) and old tests; run the full Python suite one last time before that
+- clear the 2 warnings: unused `TurnState.context` (`engine.rs:150`), unneeded `mut` (`main.rs:112`)
 
 ## Lessons so far
 

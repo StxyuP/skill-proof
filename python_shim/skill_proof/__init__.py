@@ -1,0 +1,233 @@
+"""Skill Proof v3 shim: Python plugin adapter talks to the Rust engine.
+
+Hermes plugin hooks are Python callables, so the adapter at the repo root stays
+Python. Everything it needs is proxied to the Rust `skill-proof hookd` process
+over newline-delimited JSON (one process per engine instance, started once per
+Hermes session; ~1-3 ms per call).
+"""
+
+from __future__ import annotations
+
+import atexit
+import json
+import pathlib
+import subprocess
+import threading
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Optional
+
+__version__ = "2.1.2"
+
+_REPO = pathlib.Path(__file__).resolve().parents[2]
+_EXE_CANDIDATES = (
+    _REPO / "target" / "release" / "skill-proof.exe",
+    _REPO / "target" / "debug" / "skill-proof.exe",
+    _REPO / "target" / "release" / "skill-proof",
+    _REPO / "target" / "debug" / "skill-proof",
+)
+_EXE = next((p for p in _EXE_CANDIDATES if p.is_file()), None)
+_PROCESSES: list[subprocess.Popen] = []
+
+
+def _shutdown() -> None:
+    for proc in list(_PROCESSES):
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown)
+
+
+class _Bridge:
+    def __init__(self) -> None:
+        if _EXE is None:
+            raise RuntimeError(
+                "skill-proof Rust binary not built — run `cargo build --release -p skill-proof-cli`"
+            )
+        self._proc = subprocess.Popen(
+            [str(_EXE), "hookd"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        _PROCESSES.append(self._proc)
+        self._lock = threading.Lock()
+        self._seq = 0
+
+    def call(self, op: str, **kwargs: Any) -> Any:
+        with self._lock:
+            self._seq += 1
+            request = {"id": self._seq, "op": op, "args": kwargs}
+            assert self._proc.stdin is not None and self._proc.stdout is not None
+            self._proc.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
+            self._proc.stdin.flush()
+            line = self._proc.stdout.readline()
+            if not line:
+                return None
+            try:
+                return json.loads(line).get("result")
+            except ValueError:
+                return None
+
+    def close(self) -> None:
+        try:
+            self._proc.terminate()
+        except Exception:
+            pass
+        if self._proc in _PROCESSES:
+            _PROCESSES.remove(self._proc)
+
+
+_SINGLETON: Optional[_Bridge] = None
+
+
+def _stateless(op: str, **kwargs: Any) -> Any:
+    global _SINGLETON
+    if _SINGLETON is None:
+        _SINGLETON = _Bridge()
+    return _SINGLETON.call(op, **kwargs)
+
+
+@dataclass(frozen=True)
+class GuardResult:
+    allowed: bool
+    reason: str
+    message: str = ""
+
+
+@dataclass
+class TurnStart:
+    context: str = ""
+    selection: Any = None
+    errors: list[str] = field(default_factory=list)
+
+
+class VectorIndex:
+    """No-op stub: the lean v3 engine is lexical-only (vector provider off)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.provider = str(kwargs.get("provider") or "off")
+
+    def provider_status(self) -> dict[str, Any]:
+        return {"provider": self.provider, "active": False}
+
+    def is_available(self) -> bool:
+        return False
+
+    def reset_trace(self) -> None:
+        pass
+
+
+class SkillProofEngine:
+    def __init__(self, roots: Mapping[str, Any], **kwargs: Any) -> None:
+        self._bridge = _Bridge()
+        self._roots = {str(k): str(v) for k, v in roots.items()}
+        self.roots = self._roots
+        result = self._bridge.call(
+            "new", roots=self._roots, **{k: v for k, v in kwargs.items() if v is not None}
+        )
+        self._handle = result
+        self.mode = str(self._bridge.call("mode") or "nudge")
+        self.min_score = float(self._bridge.call("min_score") or 0.28)
+        self.min_margin = float(self._bridge.call("min_margin") or 0.05)
+
+    def _call(self, op: str, **kwargs: Any) -> Any:
+        return self._bridge.call(op, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        # Every other method is a transparent Rust op.
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def proxy(*args: Any, **kwargs: Any) -> Any:
+            result = self._bridge.call(
+                name,
+                *args,
+                **{k: v for k, v in kwargs.items() if v is not None},
+            )
+            if name == "guard_tool" and isinstance(result, dict):
+                return GuardResult(**result)
+            if name == "begin_turn" and isinstance(result, dict):
+                return TurnStart(
+                    context=str(result.get("context") or ""),
+                    selection=SimpleSelection(result),
+                )
+            return result
+
+        return proxy
+
+    def close(self) -> None:
+        self._bridge.close()
+
+
+class SimpleSelection:
+    def __init__(self, data: Mapping[str, Any]) -> None:
+        self.status = data.get("status", "no_match")
+        self.reason = data.get("reason", "")
+        self.selected = data.get("selected")
+        self.score = data.get("score")
+        self.explicit = bool(data.get("explicit"))
+        self.required = bool(data.get("required"))
+
+
+def normalize_identifier(value: Any) -> str:
+    result = _stateless("normalize_identifier", value=str(value or ""))
+    return str(result or "")
+
+
+def default_hermes_home() -> pathlib.Path:
+    return pathlib.Path(str(_stateless("default_hermes_home") or ""))
+
+
+def detect_agent_roots(*args: Any, **kwargs: Any) -> dict[str, pathlib.Path]:
+    result = _stateless("detect_agent_roots") or {}
+    return {k: pathlib.Path(v) for k, v in result.items()}
+
+
+def read_audit_records(path: Any) -> tuple[list[dict], int]:
+    result = _stateless("read_audit_records", path=str(path)) or {}
+    return list(result.get("records") or []), int(result.get("corrupt") or 0)
+
+
+def calibrate_audit(
+    records: Any, *, min_score: float = 0.28, min_margin: float = 0.05,
+    path: str = "", corrupt: int = 0,
+) -> dict[str, Any]:
+    result = _stateless(
+        "calibrate_audit", records=list(records), min_score=min_score,
+        min_margin=min_margin, path=path, corrupt=corrupt,
+    )
+    return dict((result or {}).get("payload") or {})
+
+
+def format_calibrate(payload: Mapping[str, Any]) -> str:
+    return str(_stateless("format_calibrate", payload=dict(payload)) or "")
+
+
+def format_proof_report(payload: Mapping[str, Any]) -> str:
+    return str(_stateless("format_proof_report", receipt=dict(payload)) or "")
+
+
+def is_skill_immutable(skill_path: Any) -> bool:
+    """Read-only frontmatter check (vault.py reconcile/lock/patch were cut)."""
+    p = pathlib.Path(skill_path)
+    md = p if p.is_file() else p / "SKILL.md"
+    if not md.is_file():
+        return False
+    try:
+        lines = md.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    if not lines or lines[0].strip() != "---":
+        return False
+    for line in lines[1:50]:
+        stripped = line.strip().lower()
+        if stripped == "---":
+            break
+        if stripped.startswith("immutable:") and "true" in stripped:
+            return True
+    return False
