@@ -250,6 +250,46 @@ def format_proof_report(payload: Mapping[str, Any]) -> str:
     return str(_stateless("format_proof_report", receipt=dict(payload)) or "")
 
 
+def record_turn_signals(
+    receipt: Mapping[str, Any],
+    *,
+    claim: Optional[Mapping[str, Any]] = None,
+    path: Optional[Any] = None,
+    min_recurrence: int = 2,
+    cooldown_secs: int = 3600,
+    mark_notified: bool = True,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "receipt": dict(receipt),
+        "min_recurrence": int(min_recurrence),
+        "cooldown_secs": int(cooldown_secs),
+        "mark_notified": bool(mark_notified),
+    }
+    if claim is not None:
+        kwargs["claim"] = dict(claim)
+    if path:
+        kwargs["path"] = str(path)
+    result = _stateless("record_turn_signals", **kwargs)
+    return dict(result) if isinstance(result, Mapping) else {"recorded": [], "notify": None, "footer": ""}
+
+
+def list_candidates(*, path: Optional[Any] = None, include_all: bool = False) -> list[dict[str, Any]]:
+    kwargs: dict[str, Any] = {"include_all": bool(include_all)}
+    if path:
+        kwargs["path"] = str(path)
+    result = _stateless("list_candidates", **kwargs) or {}
+    return list(result.get("candidates") or [])
+
+
+def dismiss_candidate(candidate_id: str, *, path: Optional[Any] = None) -> Optional[dict[str, Any]]:
+    kwargs: dict[str, Any] = {"id": str(candidate_id or "")}
+    if path:
+        kwargs["path"] = str(path)
+    result = _stateless("dismiss_candidate", **kwargs) or {}
+    dismissed = result.get("dismissed")
+    return dict(dismissed) if isinstance(dismissed, Mapping) else None
+
+
 def is_skill_immutable(skill_path: Any) -> bool:
     """Read-only frontmatter check (vault.py reconcile/lock/patch were cut)."""
     p = pathlib.Path(skill_path)

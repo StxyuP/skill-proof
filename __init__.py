@@ -29,11 +29,14 @@ try:  # Hermes loads directory plugins as packages; direct unit tests do not.
         calibrate_audit,
         default_hermes_home,
         detect_agent_roots,
+        dismiss_candidate,
         format_calibrate,
         format_proof_report,
         is_skill_immutable,
+        list_candidates,
         normalize_identifier,
         read_audit_records,
+        record_turn_signals,
     )
 except ImportError:  # pragma: no cover - exercised by direct adapter tests
     from skill_proof import (
@@ -43,11 +46,14 @@ except ImportError:  # pragma: no cover - exercised by direct adapter tests
         calibrate_audit,
         default_hermes_home,
         detect_agent_roots,
+        dismiss_candidate,
         format_calibrate,
         format_proof_report,
         is_skill_immutable,
+        list_candidates,
         normalize_identifier,
         read_audit_records,
+        record_turn_signals,
     )
 
 
@@ -58,16 +64,21 @@ _HELP = """\
 /skill-proof — inspect auditable skill-selection evidence
 
 Usage:
-  /skill-proof status      Compact state for the latest turn
-  /skill-proof explain     Selection decision and ranked candidates
-  /skill-proof why <name>  Why this skill won, lost, or was vetoed
-  /skill-proof stats      Hit rate, misses, and overrides from the audit log
-  /skill-proof overlap    Near-duplicate skills worth pruning
-  /skill-proof proof      Proof contract verdict and evidence references
-  /skill-proof reset      Close current multi-turn GoalRun and start fresh
-  /skill-proof trace      Full bounded JSON receipt
-  /skill-proof refresh     Reread local skill content on the next turn
-  /skill-proof health      Hook activity, catalog diagnostics, and timing
+  /skill-proof status          Compact state for the latest turn
+  /skill-proof explain         Selection decision and ranked candidates
+  /skill-proof why <name>      Why this skill won, lost, or was vetoed
+  /skill-proof stats           Hit rate, misses, and overrides from the audit log
+  /skill-proof overlap         Near-duplicate skills worth pruning
+  /skill-proof proof           Proof contract verdict and evidence references
+  /skill-proof proposals       Pending skill-improvement/creation proposals
+  /skill-proof propose <id>    Arm proposal brief for the model to draft a diff
+  /skill-proof apply <id>      Apply drafted diff/SKILL.md after doctor gates
+  /skill-proof rollback <id>   Restore previous SKILL.md from backup snapshot
+  /skill-proof dismiss <id>    Dismiss a proposal so it stops notifying
+  /skill-proof reset           Close current multi-turn GoalRun and start fresh
+  /skill-proof trace           Full bounded JSON receipt
+  /skill-proof refresh         Reread local skill content on the next turn
+  /skill-proof health          Hook activity, catalog diagnostics, and timing
 
 Loaded means Hermes emitted a successful skill lifecycle event. It does not
 mean the model followed the skill, and it does not verify the task result.
@@ -343,6 +354,17 @@ class SkillProofPlugin:
             if configured_audit
             else _default_profile_home() / "plugin-data" / "skill-proof" / "audit.jsonl"
         )
+        self.candidates_path = self.audit_path.parent / "candidates.jsonl"
+        self.self_improve_notify = _bool_setting(ctx.get_config("self_improve_notify", True), True)
+        self.self_improve_min_recurrence = _bounded_int(
+            ctx.get_config("self_improve_min_recurrence", 2), 2, 1, 20
+        )
+        self.self_improve_cooldown_secs = _bounded_int(
+            ctx.get_config("self_improve_cooldown_secs", 3600), 3600, 0, 86400
+        )
+        self._armed_proposal: Optional[dict[str, Any]] = None
+        self._active_proposal_sessions: dict[str, str] = {}
+        self._proposal_drafts: dict[str, str] = {}
         self._audit_writes = 0
         self._audit_lines = 0
         self._audit_broken = False
@@ -471,7 +493,18 @@ class SkillProofPlugin:
                 self._policy_errors.add(key)
             return None
         self._policy_errors.discard(key)
-        return {"context": turn.context} if turn.context else None
+        armed_context = ""
+        with self._health_lock:
+            if self._armed_proposal is not None:
+                armed_context = str(self._armed_proposal.get("prompt_context") or "")
+                cand = self._armed_proposal.get("candidate") or {}
+                cand_id = str(cand.get("id") or "")
+                if cand_id:
+                    self._active_proposal_sessions[str(session_id or "")] = cand_id
+                self._armed_proposal = None
+        parts = [p for p in (turn.context, armed_context) if p]
+        combined = "\n\n".join(parts)
+        return {"context": combined} if combined else None
 
     def on_llm_request(self, request: Any = None, turn_id: str = "", **_: Any) -> Optional[dict[str, Any]]:
         """Reduce the host skills index only when Skill Proof chose confidently."""
@@ -647,56 +680,90 @@ class SkillProofPlugin:
     ) -> Optional[str]:
         if not isinstance(response_text, str):
             return None
+        drafted_cand_id = ""
+        with self._health_lock:
+            drafted_cand_id = self._active_proposal_sessions.pop(str(session_id or ""), "")
+            if drafted_cand_id and response_text.strip():
+                self._proposal_drafts[drafted_cand_id] = response_text
         claim = self.engine.record_claim_check(response_text, session_id=str(session_id or ""))
         contradicted = bool(claim and claim.get("contradicted"))
-        if not self.visible_receipt and not contradicted:
-            return None
         receipt = self.engine.receipt(session_id=str(session_id or ""))
+        proposal_footer = ""
+        if drafted_cand_id:
+            proposal_footer = (
+                f"[Skill Proof 💡: เคาะยืนยันด้วย /skill-proof apply {drafted_cand_id} "
+                f"(ตรวจ doctor static gates ก่อนเขียน) หรือ /skill-proof dismiss {drafted_cand_id}]"
+            )
+        elif receipt and self.self_improve_notify:
+            try:
+                sig_res = record_turn_signals(
+                    receipt,
+                    claim=claim if isinstance(claim, Mapping) else None,
+                    path=self.candidates_path,
+                    min_recurrence=self.self_improve_min_recurrence,
+                    cooldown_secs=self.self_improve_cooldown_secs,
+                    mark_notified=True,
+                )
+                proposal_footer = str(sig_res.get("footer") or "").strip()
+            except Exception:
+                logger.exception("Skill Proof could not record self-improvement signals")
         if not receipt:
+            if proposal_footer and proposal_footer not in response_text:
+                return f"{response_text}\n\n{proposal_footer}"
             return None
         decision = receipt.get("decision") or {}
-        if (
-            receipt.get("selected") is None
-            and not decision.get("explicit")
-            and not receipt.get("errors")
-            and not contradicted
-        ):
+        show_receipt = (
+            (self.visible_receipt or contradicted)
+            and (
+                receipt.get("selected") is not None
+                or bool(decision.get("explicit"))
+                or bool(receipt.get("errors"))
+                or contradicted
+            )
+        )
+        if not show_receipt and not proposal_footer:
             return None
         marker = "\n\n[Skill Proof:"
         if marker in response_text:
             return None
-        summary = self.engine.summary(session_id=str(session_id or ""))
-        detail = summary.removeprefix("Skill Proof: ")
-        if self.receipt_style == "compact":
-            selected = receipt.get("selected") or {}
-            evidence = receipt.get("evidence") or {}
-            compliance_val = receipt.get("compliance", "unassessed")
-            detail = f"{selected.get('name', 'none')} | {'loaded' if evidence.get('host_loaded_event', evidence.get('hermes_loaded_event')) else 'not loaded'} | compliance {compliance_val}"
-            provider = receipt.get("provider")
-            provider_used = receipt.get("provider_used")
-            fallback_reason = receipt.get("fallback_reason")
-            if provider not in (None, "", "off") and provider_used in (None, "", "off", "lexical_fastpath") and fallback_reason not in (None, "", "not_used"):
-                detail += f" | semantic fallback: {fallback_reason}"
-        problems = list(receipt.get("errors") or [])
-        if contradicted and claim:
-            problems.append(f"CLAIM CONTRADICTION: {claim.get('reason')}")
-        if decision.get("status") == "blocked":
-            problems.append(decision.get("reason", "blocked"))
-        if receipt.get("compliance") == "failed" and receipt.get("compliance_reasons"):
-            problems.extend(receipt.get("compliance_reasons"))
-        hub_evidence = receipt.get("evidence") if isinstance(receipt.get("evidence"), Mapping) else {}
-        hub_record = hub_evidence.get("hub") if isinstance(hub_evidence.get("hub"), Mapping) else {}
-        if hub_record.get("bundle") == "modified":
-            problems.append("hub_bundle_modified")
-        session_record = (
-            hub_evidence.get("session") if isinstance(hub_evidence.get("session"), Mapping) else {}
-        )
-        if session_record.get("focus"):
-            detail += f" | focus {session_record.get('focus')} ({session_record.get('focus_remaining')} turns)"
-        if problems:
-            suffix = "; see /skill-proof proof" if contradicted else "; see /skill-proof explain"
-            detail += " | " + ", ".join(dict.fromkeys(problems)) + suffix
-        return f"{response_text}{marker} {detail}]"
+        out = response_text
+        if show_receipt:
+            summary = self.engine.summary(session_id=str(session_id or ""))
+            detail = summary.removeprefix("Skill Proof: ")
+            if self.receipt_style == "compact":
+                selected = receipt.get("selected") or {}
+                evidence = receipt.get("evidence") or {}
+                compliance_val = receipt.get("compliance", "unassessed")
+                detail = f"{selected.get('name', 'none')} | {'loaded' if evidence.get('host_loaded_event', evidence.get('hermes_loaded_event')) else 'not loaded'} | compliance {compliance_val}"
+                provider = receipt.get("provider")
+                provider_used = receipt.get("provider_used")
+                fallback_reason = receipt.get("fallback_reason")
+                if provider not in (None, "", "off") and provider_used in (None, "", "off", "lexical_fastpath") and fallback_reason not in (None, "", "not_used"):
+                    detail += f" | semantic fallback: {fallback_reason}"
+            problems = list(receipt.get("errors") or [])
+            if contradicted and claim:
+                problems.append(f"CLAIM CONTRADICTION: {claim.get('reason')}")
+            if decision.get("status") == "blocked":
+                problems.append(decision.get("reason", "blocked"))
+            if receipt.get("compliance") == "failed" and receipt.get("compliance_reasons"):
+                problems.extend(receipt.get("compliance_reasons"))
+            hub_evidence = receipt.get("evidence") if isinstance(receipt.get("evidence"), Mapping) else {}
+            hub_record = hub_evidence.get("hub") if isinstance(hub_evidence.get("hub"), Mapping) else {}
+            if hub_record.get("bundle") == "modified":
+                problems.append("hub_bundle_modified")
+            session_record = (
+                hub_evidence.get("session") if isinstance(hub_evidence.get("session"), Mapping) else {}
+            )
+            if session_record.get("focus"):
+                detail += f" | focus {session_record.get('focus')} ({session_record.get('focus_remaining')} turns)"
+            if problems:
+                suffix = "; see /skill-proof proof" if contradicted else "; see /skill-proof explain"
+                detail += " | " + ", ".join(dict.fromkeys(problems)) + suffix
+            out = f"{out}{marker} {detail}]"
+        if proposal_footer and proposal_footer not in out:
+            sep = "\n" if show_receipt else "\n\n"
+            out = f"{out}{sep}{proposal_footer}"
+        return out
 
     @staticmethod
     def _format_why(report: Mapping[str, Any], asked: str = "") -> str:
@@ -1262,6 +1329,144 @@ class SkillProofPlugin:
                 'note': 'Hook counts mean invocation, not success. Timing is plugin pre-LLM work, not model latency.',
             }
             return json.dumps(report, ensure_ascii=False, indent=2)
+        if command == "proposals":
+            tokens = str(argument).split()
+            include_all = "--all" in tokens
+            entries = list_candidates(path=self.candidates_path, include_all=include_all)
+            if "--json" in tokens:
+                return json.dumps({"candidates": entries, "path": str(self.candidates_path)}, ensure_ascii=False, indent=2)
+            if not entries:
+                return "No pending Skill Proof improvement proposals."
+            lines = [f"Skill Proof proposals ({len(entries)}):", ""]
+            for item in entries:
+                sev = "BLOCKER" if item.get("severity") == "blocker" else "signal"
+                lines.append(
+                    f"  {item.get('id')}  [{item.get('action')}/{sev} · {item.get('recurrence', 1)}x · {item.get('status')}] "
+                    f"{item.get('skill')} — {item.get('summary')}"
+                )
+                ev = item.get("evidence") or []
+                if ev:
+                    lines.append(f"      evidence: {', '.join(str(x) for x in ev[-3:])}")
+            lines.append("")
+            lines.append("Use `/skill-proof propose <id>` to draft a diff, or `/skill-proof dismiss <id>` to silence.")
+            return "\n".join(lines)
+        if command == "propose":
+            tokens = str(argument).split()
+            as_json = "--json" in tokens
+            id_tokens = [tok for tok in tokens if not tok.startswith("--")]
+            if not id_tokens:
+                return "Usage: /skill-proof propose <candidate-id> [--json]"
+            target_id = id_tokens[0]
+            raw = self.engine.build_proposal_brief(id=target_id, path=str(self.candidates_path))
+            brief = raw.get("brief") if isinstance(raw, Mapping) else None
+            if not isinstance(brief, Mapping):
+                return f"No unique candidate matched '{target_id}'. Run `/skill-proof proposals` to list IDs."
+            if as_json:
+                return json.dumps(brief, ensure_ascii=False, indent=2)
+            with self._health_lock:
+                self._armed_proposal = dict(brief)
+            cand = brief.get("candidate") or {}
+            target_path = brief.get("target_path") or "(unresolved)"
+            cur_lines = brief.get("current_lines")
+            size_note = f" ({cur_lines} lines)" if cur_lines is not None else " (new skill)"
+            return (
+                f"Armed proposal {cand.get('id')} [{cand.get('action')}] for {cand.get('skill')}{size_note}\n"
+                f"Target: {target_path}\n"
+                f"Send any reply (e.g. 'ร่างเลย' or 'draft') to let the active model produce a 3-line summary and diff for confirmation."
+            )
+        if command == "apply":
+            tokens = str(argument).split()
+            as_json = "--json" in tokens
+            file_path: Optional[str] = None
+            id_tokens: list[str] = []
+            idx = 0
+            while idx < len(tokens):
+                tok = tokens[idx]
+                if tok == "--json":
+                    idx += 1
+                elif tok == "--file" and idx + 1 < len(tokens):
+                    file_path = tokens[idx + 1]
+                    idx += 2
+                elif not tok.startswith("--"):
+                    id_tokens.append(tok)
+                    idx += 1
+                else:
+                    idx += 1
+            if not id_tokens:
+                return "Usage: /skill-proof apply <candidate-id> [--file <path>] [--json]"
+            target_id = id_tokens[0]
+            draft_text = ""
+            if file_path:
+                try:
+                    draft_text = pathlib.Path(file_path).expanduser().read_text(encoding="utf-8")
+                except OSError as exc:
+                    return f"Could not read draft file '{file_path}': {exc}"
+            else:
+                with self._health_lock:
+                    if target_id in self._proposal_drafts:
+                        draft_text = self._proposal_drafts[target_id]
+                    else:
+                        matches = [k for k in self._proposal_drafts if k.startswith(target_id)]
+                        if len(matches) == 1:
+                            draft_text = self._proposal_drafts[matches[0]]
+            if not draft_text:
+                return (
+                    f"No drafted diff/SKILL.md cached for '{target_id}'. "
+                    "Run `/skill-proof propose <id>` and let the model draft first, or pass `--file <path>`."
+                )
+            res = self.engine.apply_proposal(
+                id=target_id,
+                draft=draft_text,
+                path=str(self.candidates_path),
+            )
+            if as_json:
+                return json.dumps(res, ensure_ascii=False, indent=2)
+            if not isinstance(res, Mapping) or not res.get("ok"):
+                err = res.get("error") if isinstance(res, Mapping) else "apply failed"
+                failures = (res.get("gate_failures") or []) if isinstance(res, Mapping) else []
+                lines = [f"Apply blocked for {target_id}: {err}"]
+                for f_item in failures:
+                    lines.append(f"  - [gate fail] {f_item}")
+                return "\n".join(lines)
+            self._skills_cache = (0.0, set())
+            self._clear_disk_skills_cache()
+            applied_id = str(res.get("candidate_id") or target_id)
+            with self._health_lock:
+                self._proposal_drafts.pop(applied_id, None)
+            lines = [
+                f"Applied {applied_id} [{res.get('action')}] -> {res.get('target_path')}",
+                f"SHA-256: {str(res.get('applied_sha256') or '')[:16]}  |  Backup: {res.get('backup_path')}",
+            ]
+            for w_item in res.get("gate_warnings") or []:
+                lines.append(f"  - [warn] {w_item}")
+            lines.append(f"Rollback anytime with: /skill-proof rollback {applied_id}")
+            return "\n".join(lines)
+        if command == "rollback":
+            tokens = str(argument).split()
+            as_json = "--json" in tokens
+            id_tokens = [tok for tok in tokens if not tok.startswith("--")]
+            if not id_tokens:
+                return "Usage: /skill-proof rollback <candidate-id> [--json]"
+            target_id = id_tokens[0]
+            res = self.engine.rollback_proposal(id=target_id, path=str(self.candidates_path))
+            if as_json:
+                return json.dumps(res, ensure_ascii=False, indent=2)
+            if not isinstance(res, Mapping) or not res.get("ok"):
+                err = res.get("error") if isinstance(res, Mapping) else "rollback failed"
+                return f"Rollback failed for {target_id}: {err}"
+            self._skills_cache = (0.0, set())
+            self._clear_disk_skills_cache()
+            return (
+                f"Rolled back {res.get('candidate_id')} ({res.get('restored')}): "
+                f"{res.get('target_path')}"
+            )
+        if command == "dismiss":
+            if not argument:
+                return "Usage: /skill-proof dismiss <candidate-id>"
+            dismissed = dismiss_candidate(argument.split()[0], path=self.candidates_path)
+            if not dismissed:
+                return f"No unique pending candidate matched '{argument}'. Run `/skill-proof proposals` to list IDs."
+            return f"Dismissed {dismissed.get('id')} ({dismissed.get('skill')}); it will no longer notify."
         if command == "refresh":
             self.engine.refresh_catalog()
             return "Skill cache cleared; content will be reread on the next turn. Existing receipts are unchanged."

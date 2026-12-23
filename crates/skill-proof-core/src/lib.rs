@@ -4,6 +4,7 @@
 //! here is checked against it by a differential test before its Python
 //! counterpart is deleted (see `scripts/parity/`).
 
+pub mod candidates;
 pub mod catalog;
 pub mod compliance;
 pub mod contract;

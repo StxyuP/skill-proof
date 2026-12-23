@@ -112,3 +112,15 @@ config_schema:
     type: str
     default: ""
     description: Directory for local ONNX model downloads (empty defaults to OS-standard models directory)
+  self_improve_notify:
+    type: bool
+    default: true
+    description: Surface gated skill-improvement/creation proposals in the chat footer (never mutates skills without confirmation)
+  self_improve_min_recurrence:
+    type: int
+    default: 2
+    description: Minimum observed occurrences before notifying on a non-blocker signal (1-20)
+  self_improve_cooldown_secs:
+    type: int
+    default: 3600
+    description: Cooldown seconds before repeating a footer notification for the same pending proposal (0-86400)

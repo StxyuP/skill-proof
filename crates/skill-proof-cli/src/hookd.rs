@@ -9,7 +9,15 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
-use skill_proof_core::catalog::{default_hermes_home, detect_agent_roots, normalize_identifier};
+use skill_proof_core::candidates::{
+    apply_proposal, build_proposal_brief, default_candidates_path, dismiss_candidate,
+    extract_signals_from_receipt, format_footer_hint, list_candidates, next_notification,
+    now_unix_secs, record_signal, rollback_proposal, DEFAULT_COOLDOWN_SECS, DEFAULT_MIN_RECURRENCE,
+};
+use skill_proof_core::catalog::{
+    canonical_vault_root, default_hermes_home, detect_agent_roots, normalize_identifier,
+    scan_catalog,
+};
 use skill_proof_core::compliance::{format_calibrate, read_audit_records};
 use skill_proof_core::doctor::run_doctor;
 use skill_proof_core::engine::{EngineOptions, SkillProofEngine};
@@ -428,6 +436,132 @@ fn handle(engine: &mut Option<SkillProofEngine>, op: &str, args: &Map<String, Va
         "doctor" => {
             let report = run_doctor(None, None, None);
             serde_json::to_value(report).unwrap_or_else(|_| json!({}))
+        }
+        "default_candidates_path" => {
+            json!(default_candidates_path().to_string_lossy().to_string())
+        }
+        "record_turn_signals" => {
+            let path = opt_s(args, "path")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_candidates_path);
+            let receipt = opt_map(args, "receipt").unwrap_or_default();
+            let claim = opt_map(args, "claim");
+            let now_ts = args
+                .get("now_ts")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(now_unix_secs);
+            let min_recurrence = args
+                .get("min_recurrence")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(DEFAULT_MIN_RECURRENCE as u64) as u32;
+            let cooldown_secs = args
+                .get("cooldown_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(DEFAULT_COOLDOWN_SECS);
+            let mark_notified = args
+                .get("mark_notified")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let signals = extract_signals_from_receipt(&receipt, claim.as_ref());
+            let recorded: Vec<Value> = signals
+                .into_iter()
+                .filter_map(|sig| serde_json::to_value(record_signal(&path, sig, now_ts)).ok())
+                .collect();
+            let notify = next_notification(&path, min_recurrence, cooldown_secs, now_ts, mark_notified);
+            let footer = notify.as_ref().map(format_footer_hint).unwrap_or_default();
+            json!({
+                "recorded": recorded,
+                "notify": notify,
+                "footer": footer,
+            })
+        }
+        "list_candidates" => {
+            let path = opt_s(args, "path")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_candidates_path);
+            let include_all = args
+                .get("include_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let entries = list_candidates(&path, include_all);
+            json!({"candidates": entries})
+        }
+        "dismiss_candidate" => {
+            let path = opt_s(args, "path")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_candidates_path);
+            let target = s(args, "id");
+            let dismissed = dismiss_candidate(&path, &target);
+            json!({"dismissed": dismissed})
+        }
+        "build_proposal_brief" => {
+            let path = opt_s(args, "path")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_candidates_path);
+            let target = s(args, "id");
+            let catalog = engine
+                .as_ref()
+                .and_then(|e| e.latest_catalog())
+                .unwrap_or_else(|| {
+                    let roots = engine
+                        .as_ref()
+                        .map(|e| e.roots.clone())
+                        .unwrap_or_else(|| {
+                            detect_agent_roots(None, None, None, None)
+                                .into_iter()
+                                .collect()
+                        });
+                    scan_catalog(&roots)
+                });
+            let vault_root = canonical_vault_root(None);
+            let brief = build_proposal_brief(&path, &target, &catalog, &vault_root);
+            json!({"brief": brief})
+        }
+        "apply_proposal" => {
+            let path = opt_s(args, "path")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_candidates_path);
+            let target = s(args, "id");
+            let draft = s(args, "draft");
+            let now_ts = args
+                .get("now_ts")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(now_unix_secs);
+            let catalog = engine
+                .as_ref()
+                .and_then(|e| e.latest_catalog())
+                .unwrap_or_else(|| {
+                    let roots = engine
+                        .as_ref()
+                        .map(|e| e.roots.clone())
+                        .unwrap_or_else(|| {
+                            detect_agent_roots(None, None, None, None)
+                                .into_iter()
+                                .collect()
+                        });
+                    scan_catalog(&roots)
+                });
+            let vault_root = canonical_vault_root(None);
+            let res = apply_proposal(&path, &target, &draft, &catalog, &vault_root, now_ts);
+            if res.ok {
+                if let Some(e) = engine.as_mut() {
+                    e.refresh_catalog();
+                }
+            }
+            serde_json::to_value(res).unwrap_or_else(|_| json!({"ok": false}))
+        }
+        "rollback_proposal" => {
+            let path = opt_s(args, "path")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_candidates_path);
+            let target = s(args, "id");
+            let res = rollback_proposal(&path, &target);
+            if res.ok {
+                if let Some(e) = engine.as_mut() {
+                    e.refresh_catalog();
+                }
+            }
+            serde_json::to_value(res).unwrap_or_else(|_| json!({"ok": false}))
         }
         other => json!({"error": format!("unknown op {other}")}),
     }
