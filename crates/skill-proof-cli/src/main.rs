@@ -20,7 +20,7 @@ use skill_proof_core::reading::read_skill;
 
 mod hookd;
 
-const VERSION: &str = "2.1.2";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn root_map(roots: &BTreeMap<String, PathBuf>) -> Value {
     json!(roots
@@ -109,7 +109,7 @@ fn select_payload(
     options: EngineOptions,
     limit: usize,
 ) -> Value {
-    let mut engine = SkillProofEngine::new(roots.clone(), options);
+    let engine = SkillProofEngine::new(roots.clone(), options);
     let selection = engine
         .begin_turn("cli", "cli", "cli", query, None, false, None)
         .selection;
@@ -294,6 +294,61 @@ fn audit_stats_payload() -> Value {
     })
 }
 
+/// Build a deterministic learning evidence packet from audit.jsonl, usage ledger, and doctor.
+fn learn_report_payload() -> Value {
+    let stats = audit_stats_payload();
+    let audit_path = default_hermes_home()
+        .join("plugin-data")
+        .join("skill-proof")
+        .join("audit.jsonl");
+    let (records, _) = read_audit_records(&audit_path);
+    let mut override_misses: BTreeMap<String, usize> = BTreeMap::new();
+    let recent_start = records.len().saturating_sub(50);
+    let mut blind_turns_recent: usize = 0;
+    for (idx, r) in records.iter().enumerate() {
+        if idx >= recent_start && r.get("catalog_size").and_then(|v| v.as_u64()) == Some(0) {
+            blind_turns_recent += 1;
+        }
+        let status = r.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if status != "selected" {
+            match r.get("override_loaded") {
+                Some(Value::String(name)) if !name.trim().is_empty() => {
+                    *override_misses.entry(name.clone()).or_default() += 1;
+                }
+                Some(Value::Array(names)) => {
+                    for name in names.iter().filter_map(|v| v.as_str()) {
+                        if !name.trim().is_empty() {
+                            *override_misses.entry(name.to_string()).or_default() += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut trigger_gaps: Vec<(String, usize)> = override_misses.into_iter().collect();
+    trigger_gaps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    trigger_gaps.truncate(15);
+
+    let doctor = run_doctor(None, None, None);
+    let health_warnings: Vec<Value> = doctor
+        .checks
+        .iter()
+        .filter(|c| c.status != "ok" && c.status != "info")
+        .map(|c| json!({"id": c.id, "status": c.status, "detail": c.detail, "fix_hint": c.fix_hint}))
+        .collect();
+
+    json!({
+        "version": VERSION,
+        "total_turns": stats["total_turns"],
+        "selection_rate": stats["selection_rate"],
+        "blind_turns_last_50": blind_turns_recent,
+        "trigger_gaps": trigger_gaps.iter().map(|(name, misses)| json!({"skill": name, "manual_overrides": misses})).collect::<Vec<_>>(),
+        "dead_candidates": stats["dead_skills"],
+        "health_warnings": health_warnings,
+    })
+}
+
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
     args.iter()
         .position(|a| a == flag)
@@ -320,7 +375,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || has_flag(&args, "--help") || args[0] == "help" {
         println!(
-            "skill-proof (Rust v3) — roots | scan | read <name> | select <query> | doctor | overlap | audit stats | status"
+            "skill-proof (Rust v3) — roots | scan | read <name> | select <query> | doctor | overlap | audit stats | learn-report | status"
         );
         return;
     }
@@ -433,7 +488,7 @@ fn main() {
             }
         }
         "doctor" => {
-            let report = run_doctor(None, None, None);
+            let report = run_doctor(Some(&roots), None, None);
             let payload = serde_json::to_value(&report).expect("serialize doctor");
             print_json(&payload, json);
             if !json {
@@ -472,6 +527,37 @@ fn main() {
                 println!("  Vault skills: {}", payload["vault_skills_count"]);
                 if let Some(dead) = payload["dead_skills"].as_array() {
                     println!("  Unused candidates: {}", dead.len());
+                }
+            }
+        }
+        "learn-report" => {
+            let payload = learn_report_payload();
+            if json {
+                print_json(&payload, true);
+            } else {
+                println!(
+                    "Skill Proof Learn Report ({} turns, {:.1}% selection rate, {} blind in last 50):",
+                    payload["total_turns"],
+                    payload["selection_rate"].as_f64().unwrap_or(0.0) * 100.0,
+                    payload["blind_turns_last_50"]
+                );
+                if let Some(gaps) = payload["trigger_gaps"].as_array() {
+                    println!("  Trigger gaps (manual overrides when router missed): {}", gaps.len());
+                    for g in gaps.iter().take(8) {
+                        println!("    - {} ({}x)", g["skill"].as_str().unwrap_or("?"), g["manual_overrides"]);
+                    }
+                }
+                if let Some(dead) = payload["dead_candidates"].as_array() {
+                    println!("  Dead/unused archive candidates: {}", dead.len());
+                    for d in dead.iter().take(10) {
+                        println!("    - {}", d.as_str().unwrap_or("?"));
+                    }
+                }
+                if let Some(warns) = payload["health_warnings"].as_array() {
+                    println!("  Doctor warnings: {}", warns.len());
+                    for w in warns {
+                        println!("    - {}: {}", w["id"].as_str().unwrap_or("?"), w["detail"].as_str().unwrap_or(""));
+                    }
                 }
             }
         }

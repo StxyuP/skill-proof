@@ -332,6 +332,7 @@ pub fn parse_skill(
     let mut related_skills: Vec<String> = Vec::new();
     let mut invariants_data: HashMap<String, Vec<String>> = HashMap::new();
     let mut proof_contract_raw: Option<String> = None;
+    let mut disable_model_invocation = false;
     let mut skip_until: usize = 0;
 
     for index in 1..closing {
@@ -390,6 +391,15 @@ pub fn parse_skill(
             let expanded = expand_capabilities_to_tools(&parsed_list);
             let entry = invariants_data.entry("forbidden_tools".to_string()).or_default();
             merge_unique(entry, expanded);
+        } else if is_top_level
+            && (stripped_key == "disable-model-invocation"
+                || stripped_key == "disable_model_invocation")
+        {
+            let flag_val = value
+                .trim()
+                .trim_matches(|c| c == '\'' || c == '"')
+                .to_lowercase();
+            disable_model_invocation = matches!(flag_val.as_str(), "true" | "yes" | "1");
         } else if is_top_level && stripped_key == "mode" {
             let mode_val = value
                 .trim()
@@ -602,6 +612,7 @@ pub fn parse_skill(
         sub_skills: sub_skills_map,
         proof_contract: parsed_contract,
         proof_contract_error: contract_error,
+        disable_model_invocation,
     })
 }
 
@@ -870,7 +881,7 @@ pub fn bundle_sha256(folder: &Path, files: &[String]) -> Option<String> {
 // Hermes home / disabled skills / roots
 // ---------------------------------------------------------------------------
 
-fn home_dir() -> PathBuf {
+pub fn home_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -892,7 +903,7 @@ fn home_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
-fn expanduser(path: &Path) -> PathBuf {
+pub fn expanduser(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if text == "~" {
         return home_dir();

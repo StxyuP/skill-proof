@@ -263,23 +263,26 @@ fn unicode_thai_description_can_match_without_claiming_stemming() {
 }
 
 #[test]
-fn default_synonyms_bridge_natural_language_queries() {
-    let (cat, _tmp) = catalog(&[
-        ("ui-ux-pro-max", "UI/UX design intelligence"),
-        ("github-pr-workflow", "GitHub PR lifecycle"),
-    ]);
-    // Query uses "dashboard" which is in DEFAULT_SYNONYMS for ui-ux-pro-max
-    let res = select_skill(&cat, "ช่วยทำ dashboard สวยๆ", &opts());
-    assert_eq!(res.status, "selected");
-    assert_eq!(res.selected.as_ref().unwrap().skill.name, "ui-ux-pro-max");
+fn configured_synonyms_bridge_natural_language_queries_without_hardcoded_defaults() {
+    assert!(skill_proof_core::ranking::default_synonyms().is_empty());
 
-    // Query uses "pull request" which is in DEFAULT_SYNONYMS for github-pr-workflow
-    let res_pr = select_skill(&cat, "please review my pull request", &opts());
+    let (cat, _tmp) = catalog(&[
+        ("visual-craft", "UI/UX design intelligence"),
+        ("code-craft", "GitHub PR lifecycle"),
+    ]);
+    let mut syns = HashMap::new();
+    syns.insert("visual-craft".to_string(), vec!["dashboard".to_string()]);
+    syns.insert("code-craft".to_string(), vec!["pull request".to_string()]);
+    let mut o = opts();
+    o.synonyms = Some(syns);
+
+    let res = select_skill(&cat, "ช่วยทำ dashboard สวยๆ", &o);
+    assert_eq!(res.status, "selected");
+    assert_eq!(res.selected.as_ref().unwrap().skill.name, "visual-craft");
+
+    let res_pr = select_skill(&cat, "please review my pull request", &o);
     assert_eq!(res_pr.status, "selected");
-    assert_eq!(
-        res_pr.selected.as_ref().unwrap().skill.name,
-        "github-pr-workflow"
-    );
+    assert_eq!(res_pr.selected.as_ref().unwrap().skill.name, "code-craft");
 }
 
 #[test]
@@ -595,4 +598,30 @@ fn preferred_bonus_and_companion_bonus_apply() {
     let selected2 = res2.selected.as_ref().unwrap();
     assert_eq!(selected2.skill.name, "python-tdd");
     assert!(selected2.reasons.iter().any(|r| r == "companion_handoff"));
+}
+
+#[test]
+fn disable_model_invocation_blocks_lexical_but_allows_explicit() {
+    let tmp = TempDir::new("manual-only");
+    write_raw(
+        &tmp.path,
+        "deploy-prod",
+        "---\nname: deploy-prod\ndescription: Use when deploying production releases\ndisable-model-invocation: true\n---\nBody.\n",
+    );
+    let mut roots = BTreeMap::new();
+    roots.insert("root".to_string(), tmp.path.clone());
+    let cat = skill_proof_core::catalog::scan_catalog(&roots);
+    assert!(cat.skills[0].disable_model_invocation);
+
+    // Autonomous lexical query must NOT auto-select a user-invoked-only skill.
+    let auto = select_skill(&cat, "deploying production releases now", &opts());
+    assert_eq!(auto.status, "no_match");
+    assert!(auto.selected.is_none());
+
+    // Explicit user invocation by name MUST still work.
+    let mut explicit_opts = opts();
+    explicit_opts.explicit_names = vec!["deploy-prod".to_string()];
+    let manual = select_skill(&cat, "use $deploy-prod", &explicit_opts);
+    assert_eq!(manual.status, "selected");
+    assert_eq!(manual.selected.as_ref().unwrap().skill.name, "deploy-prod");
 }

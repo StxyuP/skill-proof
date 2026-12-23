@@ -1,8 +1,6 @@
 //! Compliance layer: guard results and the turn-policy store.
 //!
-//! Port of `skill_proof/_compliance.py`. `default_hermes_home` is a small
-//! private copy of `_catalog.default_hermes_home` until `catalog.rs` exposes
-//! the shared helper.
+//! Port of `skill_proof/_compliance.py`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::catalog::default_hermes_home;
 use crate::pycompat::{py_splitlines, py_truthy, str_or_empty};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,58 +157,6 @@ impl PolicyStore for InMemoryPolicyStore {
     fn write(&mut self, state: &Map<String, Value>) {
         self.state = state.clone();
     }
-}
-
-fn home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        if let Some(v) = std::env::var_os("USERPROFILE") {
-            if !v.is_empty() {
-                return Some(PathBuf::from(v));
-            }
-        }
-    }
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-fn expanduser(path: &str) -> PathBuf {
-    if path == "~" {
-        return home_dir().unwrap_or_else(|| PathBuf::from("~"));
-    }
-    if let Some(rest) = path
-        .strip_prefix("~/")
-        .or_else(|| path.strip_prefix("~\\"))
-    {
-        if let Some(home) = home_dir() {
-            return home.join(rest);
-        }
-        return PathBuf::from(path);
-    }
-    PathBuf::from(path)
-}
-
-/// Private copy of `_catalog.default_hermes_home` until `catalog.rs` exports it.
-fn default_hermes_home() -> PathBuf {
-    if let Ok(configured) = std::env::var("HERMES_HOME") {
-        let trimmed = configured.trim();
-        if !trimmed.is_empty() {
-            return expanduser(trimmed);
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let trimmed = local.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("hermes");
-            }
-        }
-    }
-    home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".hermes")
 }
 
 /// `<hermes home>/plugin-data/skill-proof/active_turn.json`.

@@ -20,20 +20,31 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{
-    canonical_vault_root, default_hermes_home, detect_agent_roots, find_stub_markers,
-    is_reparse_point, scan_catalog, sha256_hex,
+    canonical_vault_root, default_hermes_home, detect_agent_roots, expanduser, find_stub_markers,
+    home_dir, is_reparse_point, scan_catalog, sha256_hex,
 };
 use crate::compliance::read_audit_records;
-use crate::pycompat::casefold;
+use crate::pycompat::{casefold, py_splitlines};
 use crate::security::{apply_allowlist, load_allowlist, scan_skill_text};
 
-/// Mirrors `skill_proof.core.__version__` (read from the Python package's
-/// `pyproject.toml`), which `_package_version()` returns in the oracle.
-pub const PACKAGE_VERSION: &str = "2.1.2";
+/// Package version sourced from Cargo workspace metadata.
+pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Skill-craft static budget thresholds.
+pub const DESCRIPTION_MAX_CHARS: usize = 60;
+pub const SKILL_MD_MAX_LINES: usize = 200;
+pub const REF_MD_WARN_LINES: usize = 260;
+pub const REF_MD_HARD_LINES: usize = 400;
+
+static REF_POINTER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"references/([A-Za-z0-9._-]+\.md)").expect("ref pointer regex must compile")
+});
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorCheck {
@@ -77,40 +88,6 @@ fn make_check(check_id: &str, status: &str, detail: String, fix_hint: &str) -> D
 // ---------------------------------------------------------------------------
 // Path helpers (Python pathlib semantics)
 // ---------------------------------------------------------------------------
-
-fn home_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            if !profile.trim().is_empty() {
-                return PathBuf::from(profile);
-            }
-        }
-        let drive = std::env::var("HOMEDRIVE").unwrap_or_default();
-        let path = std::env::var("HOMEPATH").unwrap_or_default();
-        if !drive.is_empty() || !path.is_empty() {
-            return PathBuf::from(format!("{drive}{path}"));
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home);
-        }
-    }
-    PathBuf::from(".")
-}
-
-/// `pathlib.Path(path).expanduser()` (only `~`, `~/...`, `~\...`).
-fn expanduser(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if text == "~" {
-        return home_dir();
-    }
-    if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
-        return home_dir().join(rest);
-    }
-    path.to_path_buf()
-}
 
 fn strip_verbatim(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
@@ -530,7 +507,7 @@ pub fn run_doctor(
                 "Canonical vault directory does not exist: {}",
                 py_path_str(&resolved_vault)
             ),
-            "Run: skill-proof vault sync",
+            "Create the canonical skill directory or pass --root <path> (inspect roots with: skill-proof roots)",
         ));
     } else if broken_total > 0 {
         checks.push(make_check(
@@ -539,7 +516,7 @@ pub fn run_doctor(
             format!(
                 "Detected {broken_total} broken skill junction(s)/symlink(s) across vault or client roots"
             ),
-            "Run: skill-proof vault reconcile",
+            "Repair or remove broken skill junctions/symlinks, then re-run: skill-proof doctor",
         ));
     } else {
         checks.push(make_check(
@@ -579,7 +556,7 @@ pub fn run_doctor(
                 "Detected {stub_count} SKILL.md file(s) with persisted Trimtok stub markers ({})",
                 sample.join(", ")
             ),
-            "Restore corrupted SKILL.md file(s) from clean source before running skill-proof vault reconcile",
+            "Restore corrupted SKILL.md file(s) from clean source, then re-run: skill-proof doctor",
         ));
     } else {
         checks.push(make_check(
@@ -607,7 +584,7 @@ pub fn run_doctor(
             format!(
                 "{drifted_count} drifted client copy(s) vs vault, {shadowed_count} shadowed across roots"
             ),
-            "Run: skill-proof vault reconcile --dry-run",
+            "Run: skill-proof overlap --json to inspect duplicates and align copies with the canonical root",
         ));
     } else {
         checks.push(make_check(
@@ -661,30 +638,225 @@ pub fn run_doctor(
         ));
     }
 
-    // 3c. description_quality — routing cue ("Use when ...") in the description
+    // 3c. description_quality — routing cue ("Use when ...") + <= 60-char trigger budget
+    //     (skips user-invoked-only skills with `disable-model-invocation: true`).
+    let model_invoked_count = catalog
+        .skills
+        .iter()
+        .filter(|skill| !skill.disable_model_invocation)
+        .count();
     let missing_cue: Vec<&str> = catalog
         .skills
         .iter()
-        .filter(|skill| !casefold(&skill.description).contains("use when"))
+        .filter(|skill| {
+            !skill.disable_model_invocation && !casefold(&skill.description).contains("use when")
+        })
         .map(|skill| skill.name.as_str())
         .collect();
-    if !missing_cue.is_empty() {
-        let sample = missing_cue.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    let over_budget: Vec<String> = catalog
+        .skills
+        .iter()
+        .filter(|skill| {
+            !skill.disable_model_invocation
+                && skill.description.chars().count() > DESCRIPTION_MAX_CHARS
+        })
+        .map(|skill| format!("{} ({}c)", skill.name, skill.description.chars().count()))
+        .collect();
+    if !missing_cue.is_empty() || !over_budget.is_empty() {
+        let mut parts: Vec<String> = Vec::new();
+        if !missing_cue.is_empty() {
+            let sample = missing_cue.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            parts.push(format!(
+                "{} skill(s) lack a when-to-use cue in description ({sample})",
+                missing_cue.len()
+            ));
+        }
+        if !over_budget.is_empty() {
+            let sample = over_budget.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            parts.push(format!(
+                "{} skill(s) exceed {DESCRIPTION_MAX_CHARS}-char description budget ({sample})",
+                over_budget.len()
+            ));
+        }
         checks.push(make_check(
             "description_quality",
             "warn",
-            format!(
-                "{} skill(s) lack a when-to-use cue in description ({sample})",
-                missing_cue.len()
-            ),
-            "Add a 'Use when ...' clause to each description so routing can trigger it",
+            parts.join("; "),
+            "Front-load a 'Use when ...' trigger within 60 chars, or set disable-model-invocation: true for user-invoked skills",
         ));
     } else {
         checks.push(make_check(
             "description_quality",
             "ok",
             format!(
-                "Every description carries a when-to-use cue across {} scanned skill(s)",
+                "Every description carries a when-to-use cue within {DESCRIPTION_MAX_CHARS} chars across {model_invoked_count} model-invoked skill(s)"
+            ),
+            "",
+        ));
+    }
+
+    // 3c2. skill_size_budget — SKILL.md <= 200 lines; references/*.md soft 260 / hard 400
+    let mut over_skill_cap: Vec<String> = Vec::new();
+    let mut over_ref_warn: Vec<String> = Vec::new();
+    let mut over_ref_hard: Vec<String> = Vec::new();
+    let mut dead_pointers: Vec<String> = Vec::new();
+    let mut orphan_refs: Vec<String> = Vec::new();
+
+    for skill in &catalog.skills {
+        let Ok(bytes) = fs::read(&skill.source_path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let skill_lines = py_splitlines(&text).len();
+        if skill_lines > SKILL_MD_MAX_LINES {
+            over_skill_cap.push(format!("{} ({skill_lines}L)", skill.name));
+        }
+
+        let mut referenced: BTreeSet<String> = BTreeSet::new();
+        for caps in REF_POINTER_RE.captures_iter(&text) {
+            if let Some(m) = caps.get(1) {
+                referenced.insert(m.as_str().to_string());
+            }
+        }
+
+        let refs_dir = skill.source_path.parent().map(|p| p.join("references"));
+        let mut on_disk: BTreeSet<String> = BTreeSet::new();
+        if let Some(ref dir) = refs_dir {
+            if dir.is_dir() {
+                if let Ok(entries) = fs::read_dir(dir) {
+                    let mut md_files: Vec<PathBuf> = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.is_file()
+                                && p.extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|e| e.eq_ignore_ascii_case("md"))
+                                    .unwrap_or(false)
+                        })
+                        .collect();
+                    md_files.sort_by_key(|p| path_sort_key(p));
+                    for md in md_files {
+                        if let Some(fname) = md.file_name().and_then(|n| n.to_str()) {
+                            on_disk.insert(fname.to_string());
+                            if let Ok(ref_bytes) = fs::read(&md) {
+                                let ref_text = String::from_utf8_lossy(&ref_bytes);
+                                let ref_lines = py_splitlines(&ref_text).len();
+                                if ref_lines > REF_MD_HARD_LINES {
+                                    over_ref_hard.push(format!(
+                                        "{}/references/{fname} ({ref_lines}L)",
+                                        skill.name
+                                    ));
+                                } else if ref_lines > REF_MD_WARN_LINES {
+                                    over_ref_warn.push(format!(
+                                        "{}/references/{fname} ({ref_lines}L)",
+                                        skill.name
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for ref_name in &referenced {
+            let exists = refs_dir
+                .as_ref()
+                .map(|dir| dir.join(ref_name).is_file())
+                .unwrap_or(false);
+            if !exists {
+                dead_pointers.push(format!("{} -> references/{ref_name}", skill.name));
+            }
+        }
+        for disk_name in &on_disk {
+            if !referenced.contains(disk_name) {
+                orphan_refs.push(format!("{}/references/{disk_name}", skill.name));
+            }
+        }
+    }
+
+    if !over_ref_hard.is_empty() || !over_skill_cap.is_empty() || !over_ref_warn.is_empty() {
+        let status = if !over_ref_hard.is_empty() {
+            "fail"
+        } else {
+            "warn"
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if !over_skill_cap.is_empty() {
+            let sample = over_skill_cap.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            parts.push(format!(
+                "{} SKILL.md file(s) exceed {SKILL_MD_MAX_LINES} lines ({sample})",
+                over_skill_cap.len()
+            ));
+        }
+        if !over_ref_hard.is_empty() {
+            let sample = over_ref_hard.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            parts.push(format!(
+                "{} reference file(s) exceed hard {REF_MD_HARD_LINES}-line cap ({sample})",
+                over_ref_hard.len()
+            ));
+        }
+        if !over_ref_warn.is_empty() {
+            let sample = over_ref_warn.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            parts.push(format!(
+                "{} reference file(s) in {}-{REF_MD_HARD_LINES} warn zone ({sample})",
+                over_ref_warn.len(),
+                REF_MD_WARN_LINES + 1
+            ));
+        }
+        checks.push(make_check(
+            "skill_size_budget",
+            status,
+            parts.join("; "),
+            "Trim SKILL.md to <= 200 lines and split references/*.md near the 400-line ceiling",
+        ));
+    } else {
+        checks.push(make_check(
+            "skill_size_budget",
+            "ok",
+            format!(
+                "All SKILL.md (<= {SKILL_MD_MAX_LINES}L) and references/*.md (<= {REF_MD_WARN_LINES}L) within budget across {} skill(s)",
+                catalog.skills.len()
+            ),
+            "",
+        ));
+    }
+
+    // 3c3. reference_pointers — dead pointers (fail) and unreferenced orphan files (warn)
+    if !dead_pointers.is_empty() || !orphan_refs.is_empty() {
+        let status = if !dead_pointers.is_empty() {
+            "fail"
+        } else {
+            "warn"
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if !dead_pointers.is_empty() {
+            let sample = dead_pointers.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            parts.push(format!(
+                "{} dead reference pointer(s) ({sample})",
+                dead_pointers.len()
+            ));
+        }
+        if !orphan_refs.is_empty() {
+            let sample = orphan_refs.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            parts.push(format!(
+                "{} unreferenced orphan file(s) in references/ ({sample})",
+                orphan_refs.len()
+            ));
+        }
+        checks.push(make_check(
+            "reference_pointers",
+            status,
+            parts.join("; "),
+            "Ensure every references/*.md link in SKILL.md exists on disk and every file in references/ has a routing row",
+        ));
+    } else {
+        checks.push(make_check(
+            "reference_pointers",
+            "ok",
+            format!(
+                "0 dead reference pointers and 0 orphan references/*.md files across {} skill(s)",
                 catalog.skills.len()
             ),
             "",

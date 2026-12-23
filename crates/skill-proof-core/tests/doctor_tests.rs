@@ -127,7 +127,7 @@ fn doctor_ok_when_description_has_when_to_use() {
     assert_eq!(dq.status, "ok");
     assert_eq!(report.status, "ok");
     assert_eq!(report.tool, "skill-proof");
-    assert_eq!(report.version, "2.1.2");
+    assert_eq!(report.version, env!("CARGO_PKG_VERSION"));
 }
 
 #[test]
@@ -362,7 +362,10 @@ fn vault_integrity_warns_when_vault_missing() {
         "{}",
         vi.detail
     );
-    assert_eq!(vi.fix_hint, "Run: skill-proof vault sync");
+    assert_eq!(
+        vi.fix_hint,
+        "Create the canonical skill directory or pass --root <path> (inspect roots with: skill-proof roots)"
+    );
     assert_eq!(report.metrics.vault_skills_count, 0);
     assert_eq!(report.status, "warn");
 }
@@ -402,4 +405,152 @@ fn audit_chain_reports_corrupt_lines_and_counts() {
     assert_eq!(ac.fix_hint, "Inspect malformed JSONL lines in audit.jsonl");
     assert_eq!(report.metrics.audit_turns, 1);
     assert_eq!(report.metrics.corrupt_audit_lines, 1);
+}
+
+#[test]
+fn doctor_warns_on_description_over_60_chars() {
+    let _guard = lock_env();
+    let tmp = TempDir::new("dq-len");
+    let vdir = tmp.path.join("vault");
+    fs::create_dir_all(&vdir).unwrap();
+    write_skill(
+        &vdir,
+        "verbose-skill",
+        "verbose-skill",
+        "Use when debugging a really complicated distributed workflow that summarizes every step",
+        "Body.\n",
+    );
+    isolate_hermes(&tmp.path);
+
+    let roots = roots_map(&[("vault", &vdir)]);
+    let audit = tmp.path.join("audit.jsonl");
+    let report = run_doctor(Some(&roots), Some(&vdir), Some(&audit));
+
+    let dq = check(&report, "description_quality");
+    assert_eq!(dq.status, "warn");
+    assert!(
+        dq.detail.contains("exceed 60-char description budget"),
+        "{}",
+        dq.detail
+    );
+    assert!(dq.detail.contains("verbose-skill"), "{}", dq.detail);
+}
+
+#[test]
+fn doctor_skips_description_quality_for_disable_model_invocation() {
+    let _guard = lock_env();
+    let tmp = TempDir::new("dq-manual");
+    let vdir = tmp.path.join("vault");
+    let skill_dir = vdir.join("manual-only");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: manual-only\ndescription: Manual checklist invoked explicitly by human without cue and way over sixty characters\ndisable-model-invocation: true\n---\nBody.\n",
+    )
+    .unwrap();
+    isolate_hermes(&tmp.path);
+
+    let roots = roots_map(&[("vault", &vdir)]);
+    let audit = tmp.path.join("audit.jsonl");
+    let report = run_doctor(Some(&roots), Some(&vdir), Some(&audit));
+
+    let dq = check(&report, "description_quality");
+    assert_eq!(dq.status, "ok");
+    assert!(dq.detail.contains("0 model-invoked skill(s)"), "{}", dq.detail);
+}
+
+#[test]
+fn doctor_skill_size_budget_checks_skill_md_and_references_caps() {
+    let _guard = lock_env();
+    let tmp = TempDir::new("size-budget");
+    let vdir = tmp.path.join("vault");
+    fs::create_dir_all(&vdir).unwrap();
+    let long_body = format!("See `references/deep.md`.\n{}", "line\n".repeat(205));
+    write_skill(
+        &vdir,
+        "big-skill",
+        "big-skill",
+        "Use when testing line budgets",
+        &long_body,
+    );
+    let refs = vdir.join("big-skill").join("references");
+    fs::create_dir_all(&refs).unwrap();
+    // 280 lines -> warn zone (261-400)
+    fs::write(refs.join("deep.md"), "ref line\n".repeat(280)).unwrap();
+    isolate_hermes(&tmp.path);
+
+    let roots = roots_map(&[("vault", &vdir)]);
+    let audit = tmp.path.join("audit.jsonl");
+    let report = run_doctor(Some(&roots), Some(&vdir), Some(&audit));
+
+    let sb = check(&report, "skill_size_budget");
+    assert_eq!(sb.status, "warn");
+    assert!(sb.detail.contains("exceed 200 lines"), "{}", sb.detail);
+    assert!(sb.detail.contains("261-400 warn zone"), "{}", sb.detail);
+
+    // Push reference past hard 400-line ceiling -> fail
+    fs::write(refs.join("deep.md"), "ref line\n".repeat(405)).unwrap();
+    let report_fail = run_doctor(Some(&roots), Some(&vdir), Some(&audit));
+    let sb_fail = check(&report_fail, "skill_size_budget");
+    assert_eq!(sb_fail.status, "fail");
+    assert!(
+        sb_fail.detail.contains("exceed hard 400-line cap"),
+        "{}",
+        sb_fail.detail
+    );
+    assert_eq!(report_fail.status, "fail");
+}
+
+#[test]
+fn doctor_reference_pointers_catches_dead_links_and_orphans() {
+    let _guard = lock_env();
+    let tmp = TempDir::new("ref-ptrs");
+    let vdir = tmp.path.join("vault");
+    fs::create_dir_all(&vdir).unwrap();
+    write_skill(
+        &vdir,
+        "linked-skill",
+        "linked-skill",
+        "Use when checking reference pointers",
+        "Read `references/live.md` and `references/missing.md`.\n",
+    );
+    let refs = vdir.join("linked-skill").join("references");
+    fs::create_dir_all(&refs).unwrap();
+    fs::write(refs.join("live.md"), "# Live\n").unwrap();
+    fs::write(refs.join("orphan.md"), "# Orphan\n").unwrap();
+    isolate_hermes(&tmp.path);
+
+    let roots = roots_map(&[("vault", &vdir)]);
+    let audit = tmp.path.join("audit.jsonl");
+    let report = run_doctor(Some(&roots), Some(&vdir), Some(&audit));
+
+    let rp = check(&report, "reference_pointers");
+    assert_eq!(rp.status, "fail");
+    assert!(
+        rp.detail.contains("linked-skill -> references/missing.md"),
+        "{}",
+        rp.detail
+    );
+    assert!(
+        rp.detail.contains("linked-skill/references/orphan.md"),
+        "{}",
+        rp.detail
+    );
+
+    // Create missing.md and keep orphan.md -> status drops to warn
+    fs::write(refs.join("missing.md"), "# Fixed\n").unwrap();
+    let report_warn = run_doctor(Some(&roots), Some(&vdir), Some(&audit));
+    let rp_warn = check(&report_warn, "reference_pointers");
+    assert_eq!(rp_warn.status, "warn");
+    assert!(
+        rp_warn.detail.contains("orphan.md"),
+        "{}",
+        rp_warn.detail
+    );
+
+    // Remove orphan.md -> status becomes ok
+    fs::remove_file(refs.join("orphan.md")).unwrap();
+    let report_ok = run_doctor(Some(&roots), Some(&vdir), Some(&audit));
+    let rp_ok = check(&report_ok, "reference_pointers");
+    assert_eq!(rp_ok.status, "ok");
 }

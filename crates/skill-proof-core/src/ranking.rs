@@ -40,141 +40,11 @@ use crate::pycompat::{casefold, py_str};
 // Synonym / concept tables
 // ---------------------------------------------------------------------------
 
-/// Default synonym bridges for high-frequency natural-language routing.
+/// Default synonym map (intentionally empty: skill-specific synonyms belong in
+/// each skill's frontmatter `aliases`, `~/.skill-proof/synonyms.json`, or host
+/// config rather than hardcoded skill names inside the engine binary).
 pub fn default_synonyms() -> &'static HashMap<String, Vec<String>> {
-    static DEFAULT_SYNONYMS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
-        let rows: &[(&str, &[&str])] = &[
-            // Common capability names: natural-language problem statements that carry
-            // no literal skill-name tokens (plan 5.2.3 stretch cases).
-            ("debugging", &["keeps crashing", "crashing", "failing build"]),
-            ("code-review", &["pull request", "pr review", "review my pr"]),
-            (
-                "performance-optimization",
-                &["pages are slow", "slow pages", "speed up"],
-            ),
-            ("thai-docs", &["สรุปเอกสาร", "เอกสาร ภาษาไทย"]),
-            (
-                "ui-ux-pro-max",
-                &[
-                    "dashboard",
-                    "หน้าเว็บ",
-                    "ออกแบบเว็บ",
-                    "frontend",
-                    "ui",
-                    "ux",
-                    "interface",
-                    "web design",
-                ],
-            ),
-            (
-                "github-pr-workflow",
-                &[
-                    "pull request",
-                    "pr",
-                    "review pr",
-                    "pull",
-                    "merge",
-                    "เปิด pr",
-                ],
-            ),
-            (
-                "github-code-review",
-                &[
-                    "รีวิว pull request",
-                    "ตรวจ pr",
-                    "github review",
-                    "code review github",
-                    "ตรวจ pull request",
-                    "pull request",
-                    "pr review",
-                    "review my pr",
-                ],
-            ),
-            (
-                "hermes-context-budget",
-                &[
-                    "compress",
-                    "context",
-                    "token",
-                    "budget",
-                    "บีบอัด",
-                    "ย่อบทสนทนา",
-                    "context เต็ม",
-                ],
-            ),
-            (
-                "slides",
-                &["presentation", "pitch", "สไลด์", "deck", "pitch deck"],
-            ),
-            (
-                "test-driven-development",
-                &["tdd", "เขียนเทสต์", "red-green-refactor", "unit test"],
-            ),
-            (
-                "python-debugpy",
-                &[
-                    "แก้บั๊ก python",
-                    "debug python",
-                    "pdb",
-                    "debugpy",
-                    "โค้ดไพธอน",
-                    "traceback",
-                    "ส่องที",
-                ],
-            ),
-            (
-                "systematic-debugging",
-                &[
-                    "แก้บั๊ก",
-                    "debugging",
-                    "root cause",
-                    "โค้ดพัง",
-                    "หาสาเหตุบั๊ก",
-                    "keeps crashing",
-                    "crashing",
-                    "failing build",
-                ],
-            ),
-            ("impeccable", &["ใส่สี", "spacing", "polish ui", "design polish"]),
-            (
-                "banner-design",
-                &["แบนเนอร์", "promotion banner", "social media banner"],
-            ),
-            ("imagegen", &["สร้าง logo", "โลโก้", "generate logo"]),
-            (
-                "edge-case-sadist",
-                &[
-                    "เคสพิสดาร",
-                    "boundary โหดๆ",
-                    "หาจุดพัง",
-                    "stress test",
-                    "break the api",
-                ],
-            ),
-            (
-                "adversarial-boundary-testing",
-                &["boundary testing", "test boundary", "ทดสอบ boundary"],
-            ),
-            (
-                "superpowers-dispatching-parallel-agents",
-                &[
-                    "กระจายงาน",
-                    "subagent ขนาน",
-                    "dispatch parallel",
-                    "กระจาย subagent",
-                    "ขนานกัน",
-                ],
-            ),
-        ];
-        rows.iter()
-            .map(|(name, terms)| {
-                (
-                    (*name).to_string(),
-                    terms.iter().map(|t| (*t).to_string()).collect(),
-                )
-            })
-            .collect()
-    });
+    static DEFAULT_SYNONYMS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(HashMap::new);
     &DEFAULT_SYNONYMS
 }
 
@@ -1650,7 +1520,7 @@ fn select_skill_inner(
     if !unique_explicit.is_empty() && requested.is_empty() {
         // Every explicit name was vetoed: lexical ranking (which also skips
         // vetoed skills) decides; an explicit-only veto must not select.
-        let ranked_vetoed = rank_with_context(
+        let mut ranked_vetoed = rank_with_context(
             catalog,
             ctx,
             scoring_query,
@@ -1659,6 +1529,7 @@ fn select_skill_inner(
             options.preferred.as_deref(),
             options.preferred_bonus,
         );
+        ranked_vetoed.retain(|c| !c.skill.disable_model_invocation);
         let table = rank_table(&ranked_vetoed);
         let candidates: Vec<RankedCandidate> = ranked_vetoed
             .iter()
@@ -1686,6 +1557,7 @@ fn select_skill_inner(
         options.preferred.as_deref(),
         options.preferred_bonus,
     );
+    ranked.retain(|c| !c.skill.disable_model_invocation);
 
     if !negative_text.is_empty() {
         // Plan 3.2: skills named only in the rejected clause never win the turn.

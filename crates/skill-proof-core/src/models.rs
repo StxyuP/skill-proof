@@ -77,6 +77,8 @@ pub struct SkillRecord {
     pub proof_contract: Option<ProofContract>,
     #[serde(default)]
     pub proof_contract_error: Option<String>,
+    #[serde(default)]
+    pub disable_model_invocation: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

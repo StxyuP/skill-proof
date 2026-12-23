@@ -784,6 +784,7 @@ fn check_prerequisites_success_and_missing() {
         sub_skills: vec![],
         proof_contract: None,
         proof_contract_error: None,
+        disable_model_invocation: false,
     };
 
     // `cargo` is guaranteed to exist on a host running these tests.
