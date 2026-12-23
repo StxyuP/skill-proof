@@ -71,14 +71,9 @@ Verified 2026-12-17: `cargo test --workspace` → 164 passed, 0 failed; all 7 pa
 | `doctor.rs` | ✅ 10 tests · parity 8 checks |
 | `reading.rs` | ✅ covered by catalog tests |
 | CLI `skill-proof` | ✅ builds; `doctor` runs against the real roots |
-| `hookd.rs` + `python_shim/` | ⚠️ written, uncommitted, Hermes plugin still disabled |
+| `hookd.rs` + `skill_proof/` shim | ✅ wired into `__init__.py`; Hermes plugin re-enabled; e2e hooks → hookd → audit green |
 
-Open before the port lands:
-
-- commit `hookd.rs`, `python_shim/skill_proof/__init__.py`, the rustfmt pass, and the `walkdir` removal (working tree is dirty)
-- prove shim → `skill-proof hookd` end-to-end, then re-enable the Hermes plugin
-- delete the Python oracle (`skill_proof/`, ~14.2k LOC) and old tests; run the full Python suite one last time before that
-- clear the 2 warnings: unused `TurnState.context` (`engine.rs:150`), unneeded `mut` (`main.rs:112`)
+Landed: the Python oracle (`skill_proof/` core, ~14.2k LOC), its tests and the parity harnesses are deleted; the only Python left is the Hermes adapter (`__init__.py`) plus the thin `skill_proof/` shim that proxies to `skill-proof hookd`. Warnings cleared (dead `TurnState.context`, unneeded `mut`).
 
 ## Lessons so far
 

@@ -147,7 +147,6 @@ struct TurnState {
     query_sha256: String,
     catalog: Catalog,
     selection: Selection,
-    context: String,
     errors: Vec<String>,
     host_loaded_event: bool,
     loaded_provenance: Option<String>,
@@ -194,7 +193,6 @@ impl TurnState {
         query_sha256: String,
         catalog: Catalog,
         selection: Selection,
-        context: String,
         errors: Vec<String>,
     ) -> TurnState {
         TurnState {
@@ -205,7 +203,6 @@ impl TurnState {
             query_sha256,
             catalog,
             selection,
-            context,
             errors,
             host_loaded_event: false,
             loaded_provenance: None,
@@ -2012,7 +2009,6 @@ impl SkillProofEngine {
             sha256_hex(query_text.as_bytes()),
             catalog,
             selection.clone(),
-            context.clone(),
             errors.clone(),
         );
         state.contract = resolved_contract;

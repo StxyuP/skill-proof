@@ -4,7 +4,7 @@
 //! Each line in:  {"id": 1, "op": "begin_turn", "args": {...}}
 //! Each line out: {"id": 1, "result": <json>}
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
@@ -12,7 +12,8 @@ use serde_json::{json, Map, Value};
 use skill_proof_core::catalog::{default_hermes_home, detect_agent_roots, normalize_identifier};
 use skill_proof_core::compliance::{format_calibrate, read_audit_records};
 use skill_proof_core::doctor::run_doctor;
-use skill_proof_core::engine::{audit_record, EngineOptions, SkillProofEngine};
+use skill_proof_core::engine::{EngineOptions, SkillProofEngine};
+use skill_proof_core::models::SkillInvariants;
 use skill_proof_core::proof::format_proof_report;
 
 fn s(args: &Map<String, Value>, key: &str) -> String {
@@ -58,15 +59,101 @@ fn options_from(args: &Map<String, Value>) -> EngineOptions {
     if let Some(v) = args.get("max_candidates").and_then(|v| v.as_u64()) {
         options.max_candidates = v as usize;
     }
+    if let Some(v) = args.get("max_skill_bytes").and_then(|v| v.as_u64()) {
+        options.max_skill_bytes = v as usize;
+    }
     if let Some(v) = args.get("context_budget_bytes").and_then(|v| v.as_u64()) {
         options.context_budget_bytes = v as usize;
     }
     if let Some(v) = args.get("observed_tool_limit").and_then(|v| v.as_u64()) {
         options.observed_tool_limit = v as usize;
     }
-    if let Some(v) = args.get("agent_routing").and_then(|v| v.as_array()) {
-        options.agent_routing = Some(
+    if let Some(v) = args.get("retained_turn_limit").and_then(|v| v.as_u64()) {
+        options.retained_turn_limit = v as usize;
+    }
+    if let Some(v) = args.get("session_memory").and_then(|v| v.as_bool()) {
+        options.session_memory = v;
+    }
+    if let Some(v) = args.get("focus_turns").and_then(|v| v.as_i64()) {
+        options.focus_turns = v;
+    }
+    if let Some(v) = args
+        .get("block_modified_hub_skills")
+        .and_then(|v| v.as_bool())
+    {
+        options.block_modified_hub_skills = v;
+    }
+    if let Some(v) = args.get("catalog_cache_ttl_ms").and_then(|v| v.as_f64()) {
+        options.catalog_cache_ttl_ms = v;
+    }
+    if let Some(v) = args.get("telemetry_enabled").and_then(|v| v.as_bool()) {
+        options.telemetry_enabled = v;
+    }
+    if let Some(v) = args
+        .get("hub_lock_path")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+    {
+        options.hub_lock_path = Some(PathBuf::from(v));
+    }
+    if let Some(v) = args
+        .get("telemetry_dir")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+    {
+        options.telemetry_dir = Some(PathBuf::from(v));
+    }
+    if let Some(v) = args.get("disabled").and_then(|v| v.as_array()) {
+        options.disabled = Some(
             v.iter()
+                .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                .collect(),
+        );
+    }
+    if let Some(v) = args.get("synonyms").and_then(|v| v.as_object()) {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, terms) in v {
+            let list: Vec<String> = match terms {
+                Value::String(term) => vec![term.clone()],
+                Value::Array(items) => items
+                    .iter()
+                    .filter_map(|t| t.as_str().map(|s| s.to_string()))
+                    .collect(),
+                _ => continue,
+            };
+            if !list.is_empty() {
+                map.insert(name.clone(), list);
+            }
+        }
+        options.synonyms = Some(map);
+    }
+    if let Some(v) = args.get("invariants").and_then(|v| v.as_object()) {
+        let mut map: HashMap<String, SkillInvariants> = HashMap::new();
+        for (name, rules) in v {
+            if let Ok(parsed) = serde_json::from_value::<SkillInvariants>(rules.clone()) {
+                map.insert(name.clone(), parsed);
+            }
+        }
+        options.invariants = Some(map);
+    }
+    if let Some(v) = args.get("agent_routing") {
+        // The plugin passes a mapping {agent: [terms]}; the array form is accepted too.
+        let entries: Vec<(String, Vec<String>)> = match v {
+            Value::Object(map) => map
+                .iter()
+                .filter_map(|(name, terms)| {
+                    let list: Vec<String> = match terms {
+                        Value::Array(items) => items
+                            .iter()
+                            .filter_map(|t| t.as_str().map(|s| s.to_string()))
+                            .collect(),
+                        _ => return None,
+                    };
+                    Some((name.clone(), list))
+                })
+                .collect(),
+            Value::Array(items) => items
+                .iter()
                 .filter_map(|item| {
                     let obj = item.as_object()?;
                     let key = obj.get("name")?.as_str()?.to_string();
@@ -79,7 +166,11 @@ fn options_from(args: &Map<String, Value>) -> EngineOptions {
                     Some((key, pats))
                 })
                 .collect(),
-        );
+            _ => Vec::new(),
+        };
+        if !entries.is_empty() {
+            options.agent_routing = Some(entries);
+        }
     }
     options
 }
@@ -114,40 +205,6 @@ fn selection_summary(engine: &SkillProofEngine, args: &Map<String, Value>) -> Va
         "explicit": sel.explicit,
         "required": sel.required,
     })
-}
-
-fn audit_path(args: &Map<String, Value>) -> PathBuf {
-    args.get("audit_path")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            default_hermes_home()
-                .join("plugin-data")
-                .join("skill-proof")
-                .join("audit.jsonl")
-        })
-}
-
-fn append_audit(path: &PathBuf, receipt: &Map<String, Value>, session_id: &str) -> Value {
-    if receipt.is_empty() {
-        return json!(false);
-    }
-    let Ok(record) = std::panic::catch_unwind(|| audit_record(receipt, session_id)) else {
-        return json!(false);
-    };
-    let line = serde_json::to_string(&record).unwrap_or_default();
-    if line.is_empty() {
-        return json!(false);
-    }
-    if let Some(parent) = path.parent() {
-        if std::fs::create_dir_all(parent).is_err() { return json!(false); }
-    }
-    use std::io::Write;
-    match std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        Ok(mut f) => json!(writeln!(f, "{}", line).is_ok()),
-        Err(_) => json!(false),
-    }
 }
 
 fn handle(engine: &mut Option<SkillProofEngine>, op: &str, args: &Map<String, Value>) -> Value {
@@ -231,10 +288,7 @@ fn handle(engine: &mut Option<SkillProofEngine>, op: &str, args: &Map<String, Va
         "finish_turn" => {
             let Some(e) = engine.as_ref() else { return json!({}); };
             let tid = s(args, "turn_id");
-            let payload = e.finish_turn(&tid);
-            let session = opt_s(args, "session_id").unwrap_or_default();
-            let written = append_audit(&audit_path(args), &payload, &session);
-            json!({"receipt": payload, "audit_written": written})
+            json!(e.finish_turn(&tid))
         }
         "record_timing" => {
             if let Some(e) = engine {
@@ -295,7 +349,7 @@ fn handle(engine: &mut Option<SkillProofEngine>, op: &str, args: &Map<String, Va
                 e.overlap(
                     args.get("min_similarity")
                         .and_then(|v| v.as_f64())
-                        .unwrap_or(0.85),
+                        .unwrap_or(0.4),
                     args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize,
                 )
             })

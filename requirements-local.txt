@@ -1,4 +1,0 @@
-# Optional CPU inference dependencies for the local embedding provider.
-onnxruntime
-tokenizers
-numpy

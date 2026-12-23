@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, rust-rewrite]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,28 +12,20 @@ permissions:
 
 jobs:
   test:
-    name: pytest (${{ matrix.os }} py${{ matrix.python-version }})
+    name: cargo (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, python-version: '3.10' }
-          - { os: ubuntu-latest, python-version: '3.12' }
-          - { os: ubuntu-latest, python-version: '3.13' }
-          - { os: windows-latest, python-version: '3.12' }
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: ${{ matrix.python-version }}
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e . pytest pytest-subtests
+      - name: Build release binary
+        run: cargo build --release -p skill-proof-cli
 
-      - name: Run test suite
-        run: python -m pytest -q
+      - name: Run tests
+        run: cargo test --workspace

@@ -22,7 +22,7 @@ from functools import wraps
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 try:  # Hermes loads directory plugins as packages; direct unit tests do not.
-    from .skill_proof.core import (
+    from .skill_proof import (
         SkillProofEngine,
         VectorIndex,
         __version__ as CORE_VERSION,
@@ -30,13 +30,13 @@ try:  # Hermes loads directory plugins as packages; direct unit tests do not.
         default_hermes_home,
         detect_agent_roots,
         format_calibrate,
+        format_proof_report,
+        is_skill_immutable,
         normalize_identifier,
         read_audit_records,
     )
-    from .skill_proof._proof import format_proof_report
-    from .skill_proof.vault import is_skill_immutable
 except ImportError:  # pragma: no cover - exercised by direct adapter tests
-    from skill_proof.core import (
+    from skill_proof import (
         SkillProofEngine,
         VectorIndex,
         __version__ as CORE_VERSION,
@@ -44,11 +44,11 @@ except ImportError:  # pragma: no cover - exercised by direct adapter tests
         default_hermes_home,
         detect_agent_roots,
         format_calibrate,
+        format_proof_report,
+        is_skill_immutable,
         normalize_identifier,
         read_audit_records,
     )
-    from skill_proof._proof import format_proof_report
-    from skill_proof.vault import is_skill_immutable
 
 
 
@@ -234,7 +234,11 @@ def _resolve_roots(configured: Any) -> dict[str, pathlib.Path]:
                 roots[f"configured-{index}"] = pathlib.Path(item).expanduser()
         if roots:
             return roots
-    return {"profile": _default_profile_home() / "skills"}
+    agents_skills = pathlib.Path.home() / ".agents" / "skills"
+    profile_skills = _default_profile_home() / "skills"
+    if agents_skills.is_dir():
+        return {"agents": agents_skills}
+    return {"profile": profile_skills}
 
 
 class SkillProofPlugin:
@@ -1233,60 +1237,6 @@ class SkillProofPlugin:
                 f"Audit chain {state}: {report.get('lines_checked', 0)} lines checked, "
                 f"{report.get('broken_links', 0)} broken link(s) ({self.audit_path})"
             )
-        if command == "evolve":
-            from skill_proof import evolve as _evolve_mod
-
-            payload = _evolve_mod.evolve_queue(
-                audit_path=self.audit_path,
-                include_memcore="--memcore" in str(argument),
-                limit=15,
-            )
-            if "--json" in str(argument):
-                return json.dumps(payload, ensure_ascii=False, indent=2)
-            lines = [f"Skill Proof Evolution Queue ({payload['ticket_count']} tickets; {payload['audit_turns']} audit turns):"]
-            for t in payload["tickets"]:
-                sk = t.get("skill") or "<unassigned>"
-                lines.append(f"- [{t['priority'].upper()}] {t['kind']} · {sk} — {t['reason']}")
-            if not payload["tickets"]:
-                lines.append("- Vault clean; no pending evolution tickets.")
-            return "\n".join(lines)
-        if command == "eval":
-            from skill_proof import eval_suite as _eval_mod
-
-            suite_path = _eval_mod.default_suite_path()
-            if not suite_path.is_file():
-                return f"Golden eval suite not found at {suite_path}"
-            res = _eval_mod.run_eval_suite(suite_path)
-            if "--json" in str(argument):
-                return json.dumps(res, ensure_ascii=False, indent=2)
-            lines = [
-                f"Skill Proof Golden Eval: {res['passed']}/{res['total']} passed "
-                f"(acc={res['accuracy']:.1%}, recall={res['recall']:.1%}, "
-                f"abstain={res['abstain_accuracy']:.1%}, deep-ref={res['reference_accuracy']:.1%}, {res['elapsed_ms']}ms)"
-            ]
-            for f in res["failures"][:8]:
-                lines.append(
-                    f"- [{f['id']}] '{f['query']}' -> got skill={f['actual_skill']} ref={f['actual_reference']} "
-                    f"(expected skill={f['expected_skill']} ref={f['expected_reference']})"
-                )
-            return "\n".join(lines)
-        if command == "digest":
-            from skill_proof import evolve as _evolve_mod
-
-            res = _evolve_mod.evolve_digest(audit_path=self.audit_path, include_memcore=True, top_tickets=8)
-            if "--json" in str(argument):
-                return json.dumps(res, ensure_ascii=False, indent=2)
-            return res["markdown"].rstrip()
-        if command == "ledger":
-            from skill_proof import evolve as _evolve_mod
-
-            rows = _evolve_mod.read_ledger(limit=15)
-            if "--json" in str(argument):
-                return json.dumps({"count": len(rows), "entries": rows}, ensure_ascii=False, indent=2)
-            lines = [f"Skill Proof Vault Ledger ({len(rows)} entries):"]
-            for r in rows:
-                lines.append(f"- {r.get('id')} {r.get('ts')} {r.get('action')} {r.get('skill')}/{r.get('rel_path')} ({r.get('actor')}) — {r.get('reason')}")
-            return "\n".join(lines)
         if command == "health":
             receipt = self._latest_receipt()
             with self._health_lock:
@@ -1405,7 +1355,7 @@ class SkillProofPlugin:
             "skill-proof",
             handler=self.handle_command,
             description="Inspect skill selection, load evidence, and proof limits.",
-            args_hint="status|explain|why <name>|proof|evolve|eval|digest|ledger|reset|stats [--json]|calibrate [--json]|audit-verify [--json]|overlap [--json]|trace|refresh|health",
+            args_hint="status|explain|why <name>|proof|reset|stats [--json]|calibrate [--json]|audit-verify [--json]|overlap [--json]|trace|refresh|health",
             argument_mode="options",
         )
 
