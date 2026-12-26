@@ -1056,11 +1056,15 @@ pub fn skill_mentioned(skill: &SkillRecord, text: &str) -> bool {
             .any(|alias| identifier_in_query(alias, text, None))
 }
 
+/// Sort candidates by score descending, preferring exact skill-name matches on ties.
 fn sort_ranked(ranked: &mut [RankedCandidate]) {
     ranked.sort_by(|a, b| {
+        let a_exact = a.reasons.iter().any(|r| r == "exact_name_in_query");
+        let b_exact = b.reasons.iter().any(|r| r == "exact_name_in_query");
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b_exact.cmp(&a_exact))
             .then_with(|| a.skill.skill_id.cmp(&b.skill.skill_id))
             .then_with(|| a.skill.relative_path.cmp(&b.skill.relative_path))
     });
@@ -1620,7 +1624,13 @@ fn select_skill_inner(
             suggested_agent: suggest_fleet_agent(query, None, manifest, None),
         };
     }
-    if ranked.len() > 1 && ranked[0].score - ranked[1].score < options.min_margin {
+    let exact_tie_winner = ranked.len() > 1
+        && ranked[0].reasons.iter().any(|r| r == "exact_name_in_query")
+        && !ranked[1].reasons.iter().any(|r| r == "exact_name_in_query");
+    if ranked.len() > 1
+        && !exact_tie_winner
+        && ranked[0].score - ranked[1].score < options.min_margin
+    {
         return Selection {
             status: "ambiguous".to_string(),
             reason: "insufficient_margin".to_string(),

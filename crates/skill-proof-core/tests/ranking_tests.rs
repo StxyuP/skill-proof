@@ -263,6 +263,18 @@ fn unicode_thai_description_can_match_without_claiming_stemming() {
 }
 
 #[test]
+/// Verify exact_name_in_query breaks clamped 1.0 ties against token-only matches.
+fn exact_name_in_query_breaks_clamped_tie() {
+    let (cat, _tmp) = catalog(&[
+        ("agent-guide", "audit skills agent doctor guide"),
+        ("skill-proof", "Deterministic skill router and doctor"),
+    ]);
+    let result = select_skill(&cat, "audit ~/.agents/skills with skill-proof doctor", &opts());
+    assert_eq!(result.status, "selected", "got {:?}", result.candidates.iter().map(|c| (&c.skill.name, c.score, &c.reasons)).collect::<Vec<_>>());
+    assert_eq!(result.selected.as_ref().unwrap().skill.name, "skill-proof");
+}
+
+#[test]
 fn configured_synonyms_bridge_natural_language_queries_without_hardcoded_defaults() {
     assert!(skill_proof_core::ranking::default_synonyms().is_empty());
 
