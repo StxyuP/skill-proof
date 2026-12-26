@@ -12,3 +12,4 @@ path = "src/main.rs"
 [dependencies]
 skill-proof-core = { path = "../skill-proof-core" }
 serde_json = "1"
+sha2 = "0.10"

@@ -18,6 +18,7 @@ use skill_proof_core::engine::{EngineOptions, SkillProofEngine};
 use skill_proof_core::ranking::{overlap_report, RankedCandidate, Selection};
 use skill_proof_core::reading::read_skill;
 
+mod agy_hook;
 mod hookd;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -382,6 +383,11 @@ fn main() {
     let command = args[0].as_str();
     if command == "hookd" {
         hookd::run();
+        return;
+    }
+    if command == "agy-hook" {
+        let event = args.get(1).map(|s| s.as_str()).unwrap_or("");
+        agy_hook::run(event);
         return;
     }
     let json = has_flag(&args, "--json");

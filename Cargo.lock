@@ -189,6 +189,7 @@ name = "skill-proof-cli"
 version = "3.0.0"
 dependencies = [
  "serde_json",
+ "sha2",
  "skill-proof-core",
 ]
 
