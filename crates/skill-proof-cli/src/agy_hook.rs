@@ -474,6 +474,10 @@ fn handle_stop(payload: &Map<String, Value>) -> Value {
         state.get("query_sha256").cloned().unwrap_or(json!("")),
     );
     audit.insert("status".to_string(), json!(status));
+    audit.insert(
+        "reason".to_string(),
+        state.get("reason").cloned().unwrap_or(json!("")),
+    );
     audit.insert("selected".to_string(), json!(selected));
     audit.insert(
         "score".to_string(),
