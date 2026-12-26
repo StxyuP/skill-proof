@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Native Rust `agy-hook` & Antigravity plugin bundle (`9d048f4`, `f47a8a0`).** Handles Antigravity lifecycle hooks directly in Rust without a Python wrapper.
+- **Gated Curator self-improve pipeline (`c5a0a67`).** Added signal collection, proposal generation, doctor-gated apply, and rollback commands.
+- **`hookd` stdio bridge & Python shim (`80ffd94`).** Streamlined IPC bridge, removed `walkdir`, and refreshed `PLAN` status.
+
+### Fixed
+- **Stop audit log routing reason (`f4f8964`).** Records why a routing choice fired in the stop audit log.
+- **Exact-name tiebreaker (`a65957f`).** Prefers `exact_name_in_query` when scores clamp at `1.0`.
+- **Doctor/ranking alignment (`a7804ef`).** Aligned static gates with `skill-craft` and dropped hardcoded synonyms.
+
+### Changed
+- **Legacy Python removal (`ae7592c`).** Dropped legacy Python oracle, parity scripts, and old test suite after the Rust rewrite.
+
+### Added (earlier)
 - **`command_contains` pins a proof requirement to the command, not just the tool.** A
   `tool_result` requirement may now carry `expected.command_contains` (or a top-level
   `command_contains`): the evaluator keeps only the `post` events for that tool whose captured
