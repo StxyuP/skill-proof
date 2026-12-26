@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="sp-tile">
+  <title id="sp-tile">Skill Proof App Icon</title>
+  <rect width="256" height="256" rx="56" fill="#0D1117"/>
+  <path fill="#F1F5F9" d="M 154 44 H 68 L 44 68 V 123 L 68 147 H 174 V 174 H 44 V 212 H 188 L 212 188 V 133 L 188 109 H 82 V 82 H 154 Z"/>
+  <polygon points="191,43 212,64 191,85 170,64" fill="#10B981"/>
+</svg>
