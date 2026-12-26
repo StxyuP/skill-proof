@@ -11,4 +11,5 @@ build/
 dist/
 .scratch/
 /target/
+/agy-plugin/bin/*.exe
 

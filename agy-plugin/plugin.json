@@ -1,0 +1,18 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "skill-proof",
+  "displayName": "Skill Proof",
+  "version": "3.0.0",
+  "description": "Deterministic SKILL.md router, catalog doctor, hash-chained audit trail, and gated Curator self-improvement loop powered by the native Rust skill-proof engine.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Run skill-proof doctor and summarize issues",
+    "List pending skill-proof Curator candidates",
+    "Check skill overlap across all roots"
+  ],
+  "author": {
+    "name": "Chok"
+  },
+  "license": "MIT",
+  "keywords": ["skills", "routing", "audit", "doctor", "self-improve", "curator"]
+}

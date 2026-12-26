@@ -1,0 +1,37 @@
+{
+  "skill-proof-agy": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bin\\skill-proof.exe agy-hook session-start",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "bin\\skill-proof.exe agy-hook pre-invocation",
+        "timeout": 8
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "read_file|view_file|run_command|edit_file|write_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bin\\skill-proof.exe agy-hook post-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "bin\\skill-proof.exe agy-hook stop",
+        "timeout": 10
+      }
+    ]
+  }
+}
