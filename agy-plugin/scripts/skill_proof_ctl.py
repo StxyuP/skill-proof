@@ -19,8 +19,18 @@ def print_json(obj: Any) -> None:
 def audit_stats(path: pathlib.Path) -> dict[str, Any]:
     """Summarize derived metrics from the AGY hash-chained audit JSONL file."""
     if not path.is_file():
-        return {"records": 0, "selected": 0, "no_match": 0, "missed_loads": 0, "tool_errors": 0, "path": str(path)}
-    total = selected = no_match = missed = errors = signals = 0
+        return {
+            "records": 0,
+            "selected": 0,
+            "no_match": 0,
+            "missed_loads": 0,
+            "ignored_nudges": 0,
+            "unmatched_loads": 0,
+            "tool_errors": 0,
+            "recorded_signals": 0,
+            "path": str(path),
+        }
+    total = selected = no_match = missed = ignored = unmatched = errors = signals = 0
     for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not ln.strip():
             continue
@@ -30,12 +40,18 @@ def audit_stats(path: pathlib.Path) -> dict[str, Any]:
             continue
         total += 1
         st = row.get("status")
+        sel_name = str(row.get("selected") or "")
+        loaded_count = int(row.get("loaded_count") or 0)
         if st == "selected":
             selected += 1
         elif st == "no_match":
             no_match += 1
         if row.get("missed_load"):
             missed += 1
+        if row.get("ignored_nudge") or (st == "selected" and sel_name and loaded_count == 0):
+            ignored += 1
+        if row.get("unmatched_load") or (st != "selected" and not sel_name and loaded_count > 0):
+            unmatched += 1
         errors += int(row.get("tool_error_count") or 0)
         signals += int(row.get("recorded_signals") or 0)
     return {
@@ -44,6 +60,8 @@ def audit_stats(path: pathlib.Path) -> dict[str, Any]:
         "selected": selected,
         "no_match": no_match,
         "missed_loads": missed,
+        "ignored_nudges": ignored,
+        "unmatched_loads": unmatched,
         "tool_errors": errors,
         "recorded_signals": signals,
     }

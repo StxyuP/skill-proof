@@ -374,10 +374,14 @@ fn print_json(value: &Value, pretty: bool) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || has_flag(&args, "--help") || args[0] == "help" {
+    if args.is_empty() || has_flag(&args, "--help") || has_flag(&args, "-h") || args[0] == "help" {
         println!(
-            "skill-proof (Rust v3) — roots | scan | read <name> | select <query> | doctor | overlap | audit stats | learn-report | status"
+            "skill-proof (Rust v3) — roots | scan | read <name> | select <query> | doctor | overlap | audit stats | learn-report | status | --version"
         );
+        return;
+    }
+    if has_flag(&args, "--version") || has_flag(&args, "-V") {
+        println!("skill-proof {VERSION}");
         return;
     }
     let command = args[0].as_str();

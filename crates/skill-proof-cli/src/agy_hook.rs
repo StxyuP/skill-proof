@@ -15,8 +15,17 @@ use skill_proof_core::catalog::{canonical_vault_root, detect_agent_roots};
 use skill_proof_core::doctor::run_doctor;
 use skill_proof_core::engine::{EngineOptions, SkillProofEngine};
 
-const AUDIT_LIMIT: usize = 500;
+const AUDIT_LIMIT: usize = 2000;
 const MAX_OBSERVED_TOOLS: usize = 24;
+const GENERIC_AGY_TOOLS: &[&str] = &[
+    "read_file",
+    "view_file",
+    "edit_file",
+    "write_file",
+    "run_command",
+    "replace_file_content",
+    "multi_replace_file_content",
+];
 
 /// Execute one AGY hook event from stdin JSON and print strict protojson to stdout.
 pub fn run(event: &str) {
@@ -170,9 +179,28 @@ fn extract_skill_from_args(args: Option<&Map<String, Value>>) -> Option<String> 
     None
 }
 
-fn pending_candidates_count(path: &Path) -> usize {
+fn min_recurrence() -> u32 {
+    std::env::var("SKILL_PROOF_MIN_RECURRENCE")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|n| n.max(1))
+        .unwrap_or(DEFAULT_MIN_RECURRENCE)
+}
+
+fn pending_candidates_count(path: &Path, min_rec: u32) -> usize {
     let entries = skill_proof_core::candidates::list_candidates(path, false);
-    entries.len()
+    entries
+        .into_iter()
+        .filter(|e| e.severity == "blocker" || e.recurrence >= min_rec)
+        .count()
+}
+
+fn is_generic_no_match_noise(sig: &skill_proof_core::candidates::SignalInput) -> bool {
+    if sig.kind != "repeated_no_match" {
+        return false;
+    }
+    let parts: Vec<&str> = sig.signature.split('+').filter(|p| !p.is_empty()).collect();
+    !parts.is_empty() && parts.iter().all(|t| GENERIC_AGY_TOOLS.contains(t))
 }
 
 fn handle_session_start() -> Value {
@@ -205,7 +233,7 @@ fn handle_session_start() -> Value {
             warn_part
         ));
     }
-    let pending = pending_candidates_count(&candidates_path());
+    let pending = pending_candidates_count(&candidates_path(), min_recurrence());
     if pending > 0 {
         lines.push(format!(
             "[Skill Proof] {pending} pending Curator proposal(s) — use `skill_proof_ctl.py candidates` to review."
@@ -430,9 +458,11 @@ fn handle_stop(payload: &Map<String, Value>) -> Value {
         .get("required")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let missed_load = !selected.is_empty()
-        && required
-        && !loaded.iter().any(|v| v.as_str() == Some(selected));
+    let selected_loaded = !selected.is_empty()
+        && loaded.iter().any(|v| v.as_str() == Some(selected));
+    let missed_load = !selected.is_empty() && required && !selected_loaded;
+    let ignored_nudge = !selected.is_empty() && !selected_loaded;
+    let unmatched_load = selected.is_empty() && !loaded.is_empty();
 
     let mut receipt = Map::new();
     receipt.insert("turn_id".to_string(), json!(turn_id));
@@ -456,11 +486,10 @@ fn handle_stop(payload: &Map<String, Value>) -> Value {
 
     let cpath = candidates_path();
     let now = now_unix_secs();
-    let signals = extract_signals_from_receipt(&receipt, None);
-    let _min_rec = std::env::var("SKILL_PROOF_MIN_RECURRENCE")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(DEFAULT_MIN_RECURRENCE as u32);
+    let signals: Vec<_> = extract_signals_from_receipt(&receipt, None)
+        .into_iter()
+        .filter(|sig| !is_generic_no_match_noise(sig))
+        .collect();
     let recorded_signals = signals.len();
     for sig in signals {
         let _ = record_signal(&cpath, sig, now);
@@ -487,6 +516,8 @@ fn handle_stop(payload: &Map<String, Value>) -> Value {
     audit.insert("observed_tool_count".to_string(), json!(observed.len()));
     audit.insert("tool_error_count".to_string(), json!(err_count));
     audit.insert("missed_load".to_string(), json!(missed_load));
+    audit.insert("ignored_nudge".to_string(), json!(ignored_nudge));
+    audit.insert("unmatched_load".to_string(), json!(unmatched_load));
     audit.insert("recorded_signals".to_string(), json!(recorded_signals));
     audit.insert(
         "termination".to_string(),
@@ -499,4 +530,82 @@ fn handle_stop(payload: &Map<String, Value>) -> Value {
 
     let _ = fs::remove_file(&sf);
     json!({"decision": "stop"})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skill_proof_core::candidates::SignalInput;
+
+    #[test]
+    fn generic_agy_no_match_noise_is_filtered() {
+        let noise = SignalInput {
+            action: "create".to_string(),
+            skill: "workflow:edit_file+read_file+run_command".to_string(),
+            kind: "repeated_no_match".to_string(),
+            signature: "edit_file+read_file+run_command".to_string(),
+            severity: "signal".to_string(),
+            summary: "noise".to_string(),
+            evidence: "t1".to_string(),
+        };
+        assert!(is_generic_no_match_noise(&noise));
+
+        let non_generic = SignalInput {
+            signature: "call_mcp_tool+read_file+run_command".to_string(),
+            ..noise.clone()
+        };
+        assert!(!is_generic_no_match_noise(&non_generic));
+
+        let compliance = SignalInput {
+            kind: "compliance_failed".to_string(),
+            ..noise
+        };
+        assert!(!is_generic_no_match_noise(&compliance));
+    }
+
+    #[test]
+    fn pending_candidates_count_respects_min_recurrence_and_blockers() {
+        let dir = std::env::var_os("CARGO_TARGET_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("..")
+                    .join("..")
+                    .join("target")
+                    .join("tmp")
+            })
+            .join(format!("agy-hook-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let ledger = dir.join("candidates.jsonl");
+        let _ = fs::remove_file(&ledger);
+
+        let sig = SignalInput {
+            action: "edit".to_string(),
+            skill: "code-craft".to_string(),
+            kind: "compliance_failed".to_string(),
+            signature: "missing_test".to_string(),
+            severity: "signal".to_string(),
+            summary: "s".to_string(),
+            evidence: "t1".to_string(),
+        };
+        record_signal(&ledger, sig.clone(), 100);
+        assert_eq!(pending_candidates_count(&ledger, 2), 0);
+
+        record_signal(&ledger, sig, 110);
+        assert_eq!(pending_candidates_count(&ledger, 2), 1);
+
+        let blocker = SignalInput {
+            action: "edit".to_string(),
+            skill: "code-craft".to_string(),
+            kind: "claim_contradiction".to_string(),
+            signature: "bad_claim".to_string(),
+            severity: "blocker".to_string(),
+            summary: "b".to_string(),
+            evidence: "t2".to_string(),
+        };
+        record_signal(&ledger, blocker, 120);
+        assert_eq!(pending_candidates_count(&ledger, 2), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
